@@ -585,21 +585,119 @@ func (s *Studio) RunSweep(ctx context.Context, mac, suite, actor, source, intent
 		}
 
 	case "speed_tuner":
-		// 100KB sustained throughput test across pacing delays (0, 5, 10, 20, 30ms)
-		delays := []int{0, 5, 10, 20, 30}
 		step := 0
-		for _, dl := range delays {
+
+		// Phase 1: Probe LocalMaxPacket (8K -> 16K -> 32K -> 65K) until remoteMaxPacket stops changing
+		var prevMP int
+		stableMPCount := 0
+		for _, adv := range []int{8192, 16384, 32768, 65000} {
 			if ctx.Err() != nil {
 				break
 			}
 			step++
 			c := base
-			c.ChunkSize = 16384
-			c.InterChunkDelayMs = dl
-			c.NameOverride = fmt.Sprintf("speed_100kb_%dms.bin", dl)
-			runTrial(step, fmt.Sprintf("100KB · maxPkt / %dms", dl), "bin_100kb", 102400, c)
+			c.LocalMaxPacket = adv
+			c.ChunkSize = adv
+			c.InterChunkDelayMs = 0
+			c.NameOverride = fmt.Sprintf("mp_%d.bin", adv)
+			res := runTrial(step, fmt.Sprintf("probe LocalMaxPkt %dB", adv), "custom_bytes", 16384, c)
+			if !res.Success {
+				break
+			}
+			if res.NegotiatedMP > 0 && res.NegotiatedMP == prevMP {
+				stableMPCount++
+				if stableMPCount >= 1 {
+					break // Phone MaxPacket is fixed (doesn't change anymore)
+				}
+			} else {
+				prevMP = res.NegotiatedMP
+				stableMPCount = 0
+			}
 		}
-		rep.LimitReached = fmt.Sprintf("Peak sustained speed: %.2f KB/s at %dB / %dms", rep.PeakThroughputKB, rep.BestChunkSize, rep.BestDelayMs)
+
+		// Phase 2: Escalate payload size at 0ms delay until speed plateaus (<3% gain for 2 steps) OR fails
+		payloads := []int{64 * 1024, 128 * 1024, 256 * 1024, 512 * 1024, 1024 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024}
+		bestSustained := 0.0
+		plateauStreak := 0
+		failedAtBytes := 0
+		lastSafeBytes := 0
+		chunkToUse := 16384
+		if rep.NegotiatedMaxPacket > 0 {
+			chunkToUse = rep.NegotiatedMaxPacket
+		}
+
+		for _, sz := range payloads {
+			if ctx.Err() != nil {
+				break
+			}
+			step++
+			c := base
+			c.ChunkSize = chunkToUse
+			c.InterChunkDelayMs = 0
+			c.NameOverride = fmt.Sprintf("spd_%dKB_0ms.bin", sz/1024)
+			res := runTrial(step, fmt.Sprintf("escalate %dKB @ 0ms", sz/1024), "custom_bytes", sz, c)
+			if !res.Success {
+				failedAtBytes = sz
+				break
+			}
+			lastSafeBytes = sz
+			if bestSustained > 0 {
+				gain := (res.ThroughputKB - bestSustained) / bestSustained
+				if gain < 0.03 {
+					plateauStreak++
+				} else {
+					plateauStreak = 0
+				}
+			}
+			if res.ThroughputKB > bestSustained {
+				bestSustained = res.ThroughputKB
+			}
+			if plateauStreak >= 2 {
+				rep.LimitReached = fmt.Sprintf(
+					"Speed plateaued at %.2f KB/s (remoteMaxPacket=%dB, 0ms stable through %dKB)",
+					bestSustained, rep.NegotiatedMaxPacket, lastSafeBytes/1024,
+				)
+				break
+			}
+		}
+
+		// Phase 3: If 0ms failed at failedAtBytes, step up delay (5 -> 10 -> 20 -> 30 -> 50ms) until it succeeds
+		if failedAtBytes > 0 && ctx.Err() == nil {
+			recoveredDelay := -1
+			recoveredSpeed := 0.0
+			for _, dl := range []int{5, 10, 20, 30, 50} {
+				if ctx.Err() != nil {
+					break
+				}
+				step++
+				c := base
+				c.ChunkSize = chunkToUse
+				c.InterChunkDelayMs = dl
+				c.NameOverride = fmt.Sprintf("rec_%dKB_%dms.bin", failedAtBytes/1024, dl)
+				res := runTrial(step, fmt.Sprintf("recover %dKB @ %dms", failedAtBytes/1024, dl), "custom_bytes", failedAtBytes, c)
+				if res.Success {
+					recoveredDelay = dl
+					recoveredSpeed = res.ThroughputKB
+					break
+				}
+			}
+			if recoveredDelay >= 0 {
+				rep.LimitReached = fmt.Sprintf(
+					"0ms failed at %dKB; min safe delay = %dms (%.2f KB/s, remoteMaxPacket=%dB)",
+					failedAtBytes/1024, recoveredDelay, recoveredSpeed, rep.NegotiatedMaxPacket,
+				)
+			} else {
+				rep.LimitReached = fmt.Sprintf(
+					"Failed at %dKB even with 50ms delay (peak %.2f KB/s at %dKB)",
+					failedAtBytes/1024, bestSustained, lastSafeBytes/1024,
+				)
+			}
+		} else if rep.LimitReached == "" {
+			rep.LimitReached = fmt.Sprintf(
+				"Peak sustained speed: %.2f KB/s at %dB / 0ms (remoteMaxPacket=%dB, passed through %dKB)",
+				bestSustained, chunkToUse, rep.NegotiatedMaxPacket, lastSafeBytes/1024,
+			)
+		}
 
 	case "chunk_matrix":
 		step := 0

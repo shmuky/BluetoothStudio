@@ -145,8 +145,8 @@ export const LimitFinderView: React.FC<Props> = ({
             },
             {
               id: "speed_tuner" as SuiteID,
-              title: he ? "מאיץ מהירות (100KB)" : "Sustained Speed Tuner",
-              sub: "100KB trials at phone maxPkt across 0 / 5 / 10 / 20 / 30ms",
+              title: he ? "מאיץ מהירות אדפטיבי" : "Adaptive Speed Finder",
+              sub: "Probes MaxPacket ceiling, escalates 64KB→4MB @ 0ms until speed plateaus (<3%) or fails, then finds min safe delay",
               icon: Zap,
             },
             {
