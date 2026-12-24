@@ -77,11 +77,14 @@ jobs:
             linux-arm64=dist/btstudio-linux-arm64
 
       - name: Upload tandem binaries & signed manifest to Iron R2 releases bucket
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
+          if [[ -z "${CLOUDFLARE_API_TOKEN}" || -z "${CLOUDFLARE_ACCOUNT_ID}" ]]; then
+            echo "Cloudflare secrets not configured; skipping R2 upload."
+            exit 0
+          fi
           VER="${{ steps.meta.outputs.version }}"
           CH="${{ steps.meta.outputs.channel }}"
           for f in dist/btstudio-*; do
