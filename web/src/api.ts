@@ -57,7 +57,17 @@ export const api = {
     }),
   stopRadar: () => req<RadarStatus>("/api/radar/stop", { method: "POST" }),
   autoFindPhone: () => req<AutoFindResult>("/api/radar/auto-find", { method: "POST" }),
-  runSweep: (target_mac: string, suite: "chunk_matrix" | "filename_ladder" | "quirks_probe") =>
+  runSweep: (
+    target_mac: string,
+    suite:
+      | "filename_escalate"
+      | "charset_probe"
+      | "speed_tuner"
+      | "size_escalate"
+      | "chunk_matrix"
+      | "filename_ladder"
+      | "quirks_probe"
+  ) =>
     req<SweepReport>("/api/sweep/run", {
       method: "POST",
       body: JSON.stringify({ target_mac, suite }),

@@ -755,6 +755,7 @@ func (s *Studio) RunSend(ctx context.Context, req SendRequest) (ExperimentRecord
 	s.experiments = append([]ExperimentRecord{rec}, s.experiments...)
 	s.saveExperimentsLocked()
 	s.mu.Unlock()
+	s.updateProfileFromReport(report)
 
 	if report.Success {
 		s.LogActivity(req.Actor, req.Source, "send_file", req.Intent, mac, "ok",

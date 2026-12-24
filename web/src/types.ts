@@ -93,9 +93,12 @@ export interface PhoneProfile {
   opp_channel?: number;
   negotiated_max_packet?: number;
   best_chunk_size?: number;
-  best_delay_ms?: number;
+  best_delay_ms: number;
   peak_throughput_kbps?: number;
   max_filename_chars?: number;
+  max_file_bytes?: number;
+  allowed_chars?: string[];
+  blocked_chars?: Record<string, string>;
   notes?: string;
 }
 
@@ -110,6 +113,7 @@ export interface SweepStepResult {
   chunk_size: number;
   delay_ms: number;
   file_name_sent: string;
+  payload_bytes?: number;
 }
 
 export interface SweepReport {
@@ -120,10 +124,15 @@ export interface SweepReport {
   completed_at?: string;
   total_steps: number;
   passed_steps: number;
+  negotiated_max_packet?: number;
   peak_throughput_kbps: number;
   best_chunk_size?: number;
-  best_delay_ms?: number;
+  best_delay_ms: number;
   max_filename_chars?: number;
+  max_file_bytes?: number;
+  allowed_chars?: string[];
+  blocked_chars?: Record<string, string>;
+  limit_reached?: string;
   steps: SweepStepResult[];
 }
 

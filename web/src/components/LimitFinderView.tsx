@@ -2,15 +2,27 @@ import React, { useState } from "react";
 import {
   Gauge,
   Play,
+  Square,
   CheckCircle2,
   XCircle,
   Copy,
   Smartphone,
   FileText,
   Sparkles,
+  Type,
+  HardDrive,
+  Zap,
 } from "lucide-react";
 import { api } from "../api";
 import type { PhoneProfile, SweepReport } from "../types";
+
+type SuiteID =
+  | "filename_escalate"
+  | "charset_probe"
+  | "speed_tuner"
+  | "size_escalate"
+  | "chunk_matrix"
+  | "quirks_probe";
 
 interface Props {
   he: boolean;
@@ -33,21 +45,26 @@ export const LimitFinderView: React.FC<Props> = ({
   onError,
   onNotice,
 }) => {
-  const [running, setRunning] = useState(false);
+  const [running, setRunning] = useState<SuiteID | null>(null);
 
-  const runSuite = async (suite: "chunk_matrix" | "filename_ladder" | "quirks_probe") => {
+  const activeProfile = profiles.find((p) => p.mac === targetMAC);
+
+  const runSuite = async (suite: SuiteID) => {
     if (!targetMAC.trim()) {
       onError(he ? "בחר טלפון יעד תחילה." : "Select a target phone MAC first.");
       return;
     }
-    setRunning(true);
+    setRunning(suite);
     try {
       const rep = await api.runSweep(targetMAC.trim(), suite);
-      onNotice(`Sweep ${suite} finished: ${rep.passed_steps}/${rep.total_steps} passed (peak ${rep.peak_throughput_kbps} KB/s)`);
+      onNotice(
+        `${suite} complete: ${rep.passed_steps}/${rep.total_steps} passed` +
+          (rep.limit_reached ? ` · ${rep.limit_reached}` : "")
+      );
     } catch (e: unknown) {
       onError(e instanceof Error ? e.message : String(e));
     } finally {
-      setRunning(false);
+      setRunning(null);
     }
   };
 
@@ -55,9 +72,16 @@ export const LimitFinderView: React.FC<Props> = ({
     const md = [
       `# Bluetooth Studio Limit Scorecard — ${rep.target_mac}`,
       `- Suite: \`${rep.suite}\` (${rep.passed_steps}/${rep.total_steps} passed)`,
-      `- Peak Throughput: **${rep.peak_throughput_kbps} KB/s**`,
-      rep.best_chunk_size ? `- Best Chunk/Delay: **${rep.best_chunk_size}B / ${rep.best_delay_ms}ms**` : "",
+      rep.limit_reached ? `- Result: **${rep.limit_reached}**` : "",
+      rep.negotiated_max_packet ? `- Phone Negotiated MaxPacket: **${rep.negotiated_max_packet} B**` : "",
+      rep.peak_throughput_kbps > 0 ? `- Peak Throughput: **${rep.peak_throughput_kbps} KB/s**` : "",
+      rep.best_chunk_size ? `- Best Chunk/Delay: **${rep.best_chunk_size}B / ${rep.best_delay_ms ?? 0}ms**` : "",
       rep.max_filename_chars ? `- Max Filename Length: **${rep.max_filename_chars} chars**` : "",
+      rep.max_file_bytes ? `- Max Tested File Size: **${Math.round(rep.max_file_bytes / 1024)} KB**` : "",
+      rep.allowed_chars && rep.allowed_chars.length > 0 ? `- Allowed Chars: ${rep.allowed_chars.join(", ")}` : "",
+      rep.blocked_chars && Object.keys(rep.blocked_chars).length > 0
+        ? `- Blocked Chars: ${Object.keys(rep.blocked_chars).join(", ")}`
+        : "",
       "",
       "| # | Trial | Result | Speed | Duration | Note |",
       "|---|---|---|---|---|---|",
@@ -76,55 +100,105 @@ export const LimitFinderView: React.FC<Props> = ({
 
   return (
     <div className="space-y-5">
-      {/* Suite Launchers */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {[
-          {
-            id: "chunk_matrix" as const,
-            title: he ? "מטריצת נתחים והשהיות" : "Chunk & Pacing Matrix",
-            desc: he
-              ? "12 בדיקות אוטומטיות (1K–16K × 0/10/30ms) למציאת המהירות המקסימלית היציבה."
-              : "12 automated trials (1KB–16KB × 0/10/30ms) to discover peak stable throughput.",
-            icon: Gauge,
-          },
-          {
-            id: "filename_ladder" as const,
-            title: he ? "סולם אורך שמות קבצים" : "Filename Length Ladder",
-            desc: he
-              ? "בודק 16 → 32 → 40 → 64 → 96 → 128 תווים כדי למצוא את תקרת השם של הטלפון."
-              : "Tests 16 → 32 → 40 → 64 → 96 → 128 char names to find the exact truncation/rejection ceiling.",
-            icon: FileText,
-          },
-          {
-            id: "quirks_probe" as const,
-            title: he ? "בדיקת מוזרויות OBEX" : "OBEX Quirks Probe",
-            desc: he
-              ? "בודק BOM לעברית, השמטת Length 0xC3, כותרת MIME וריבוי קבצים בסשן אחד."
-              : "Tests Hebrew BOM vs no-BOM, omitted Length (0xC3), MIME header, and multi-file sessions.",
-            icon: Sparkles,
-          },
-        ].map((s) => {
-          const Icon = s.icon;
-          return (
-            <div key={s.id} className="studio-card p-4 flex flex-col justify-between gap-3">
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2 text-sm font-bold text-[var(--text)]">
-                  <Icon className="w-4 h-4 text-[var(--accent)]" />
-                  {s.title}
+      {/* Adaptive Escalators (Auto-Run from Last Success Until Limit) */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--accent)]">
+              {he
+                ? "בדיקות גבול אוטומטיות (ממשיכות מההצלחה האחרונה עד לשבירה)"
+                : "Adaptive Auto-Limit Escalators (Resumes from Last Success Until Breaking Point)"}
+            </h2>
+            {activeProfile && (
+              <p className="text-[11px] font-mono text-[var(--text-3)] mt-0.5">
+                {targetMAC}: MaxPkt {activeProfile.negotiated_max_packet || "—"}B · Peak{" "}
+                {activeProfile.peak_throughput_kbps || 0} KB/s · MaxName {activeProfile.max_filename_chars || "—"}ch · MaxFile{" "}
+                {activeProfile.max_file_bytes ? `${Math.round(activeProfile.max_file_bytes / 1024)}KB` : "—"}
+              </p>
+            )}
+          </div>
+          {running && (
+            <button
+              onClick={() => api.abortTransfer()}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Square className="w-3.5 h-3.5" /> {he ? "עצור בדיקה" : "Stop Sweep"}
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
+          {[
+            {
+              id: "filename_escalate" as SuiteID,
+              title: he ? "מציאת אורך שם מדויק" : "Exact Filename Length",
+              sub: activeProfile?.max_filename_chars
+                ? `Resumes from ${activeProfile.max_filename_chars} chars → binary searches exact ceiling`
+                : "Escalates 64 → 1024 chars, then binary-searches to exact 1-char limit",
+              icon: FileText,
+            },
+            {
+              id: "charset_probe" as SuiteID,
+              title: he ? "מפת תווים מותרים/חסומים" : "Allowed/Blocked Charset",
+              sub: "Tests ? * : / \\ < > | \" \\n ! @ # $ % & Hebrew Arabic Emoji",
+              icon: Type,
+            },
+            {
+              id: "speed_tuner" as SuiteID,
+              title: he ? "מאיץ מהירות (100KB)" : "Sustained Speed Tuner",
+              sub: "100KB trials at phone maxPkt across 0 / 5 / 10 / 20 / 30ms",
+              icon: Zap,
+            },
+            {
+              id: "size_escalate" as SuiteID,
+              title: he ? "מאתר גודל קובץ מקסימלי" : "File Size Escalator",
+              sub: activeProfile?.max_file_bytes
+                ? `Resumes above ${Math.round(activeProfile.max_file_bytes / 1024)}KB at 0ms speed`
+                : "Escalates 100KB → 8MB at 0ms speed until phone rejects",
+              icon: HardDrive,
+            },
+          ].map((s) => {
+            const Icon = s.icon;
+            const isThis = running === s.id;
+            return (
+              <div key={s.id} className="studio-card p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-sm font-bold text-[var(--text)]">
+                    <Icon className="w-4 h-4 text-[var(--accent)]" />
+                    {s.title}
+                  </div>
+                  <p className="text-xs text-[var(--text-3)] leading-relaxed">{s.sub}</p>
                 </div>
-                <p className="text-xs text-[var(--text-3)] leading-relaxed">{s.desc}</p>
+                <button
+                  disabled={Boolean(running) || !targetMAC}
+                  onClick={() => runSuite(s.id)}
+                  className="w-full py-2 rounded-lg bg-[var(--accent)] hover:opacity-90 disabled:opacity-40 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  {isThis ? (he ? "מריץ..." : "Running...") : he ? "הרץ אוטומטית" : "Auto-Run"}
+                </button>
               </div>
-              <button
-                disabled={running || !targetMAC}
-                onClick={() => runSuite(s.id)}
-                className="w-full py-2 rounded-lg bg-[var(--accent)] hover:opacity-90 disabled:opacity-40 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5" />
-                {running ? (he ? "מריץ סריקת גבולות..." : "Running Sweep...") : he ? "הרץ על הטלפון הנבחר" : "Run on Target Phone"}
-              </button>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
+
+        {/* Classic Matrix & Quirks quick triggers */}
+        <div className="flex flex-wrap gap-2">
+          <button
+            disabled={Boolean(running) || !targetMAC}
+            onClick={() => runSuite("chunk_matrix")}
+            className="px-3 py-1.5 rounded-lg bg-[var(--surface)] hover:bg-[var(--surface-2)] border border-[var(--border)] text-xs text-[var(--text-2)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+          >
+            <Gauge className="w-3.5 h-3.5 text-[var(--accent)]" /> Chunk Matrix (12 trials)
+          </button>
+          <button
+            disabled={Boolean(running) || !targetMAC}
+            onClick={() => runSuite("quirks_probe")}
+            className="px-3 py-1.5 rounded-lg bg-[var(--surface)] hover:bg-[var(--surface-2)] border border-[var(--border)] text-xs text-[var(--text-2)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" /> OBEX Quirks Probe (BOM / Length / MIME / Multi)
+          </button>
+        </div>
       </div>
 
       {/* Live / Latest Scorecard */}
@@ -135,10 +209,15 @@ export const LimitFinderView: React.FC<Props> = ({
               <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--accent)]">
                 Scorecard · {currentSweep.suite} · {currentSweep.target_mac}
               </h2>
-              <p className="text-xs text-[var(--text-3)] font-mono mt-0.5">
-                {currentSweep.passed_steps}/{currentSweep.total_steps} passed · Peak {currentSweep.peak_throughput_kbps} KB/s
-                {currentSweep.best_chunk_size ? ` · Best ${currentSweep.best_chunk_size}B / ${currentSweep.best_delay_ms}ms` : ""}
+              <p className="text-xs text-[var(--text-2)] font-mono mt-0.5">
+                {currentSweep.passed_steps}/{currentSweep.total_steps} passed
+                {currentSweep.negotiated_max_packet ? ` · Phone MaxPkt ${currentSweep.negotiated_max_packet}B` : ""}
+                {currentSweep.peak_throughput_kbps > 0 ? ` · Peak ${currentSweep.peak_throughput_kbps} KB/s` : ""}
+                {currentSweep.best_chunk_size ? ` (${currentSweep.best_chunk_size}B / ${currentSweep.best_delay_ms ?? 0}ms)` : ""}
               </p>
+              {currentSweep.limit_reached && (
+                <p className="text-xs font-semibold text-[var(--ok)] mt-1">{currentSweep.limit_reached}</p>
+              )}
             </div>
             <button
               onClick={() => copyScorecard(currentSweep)}
@@ -148,9 +227,33 @@ export const LimitFinderView: React.FC<Props> = ({
             </button>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-[var(--border)]">
+          {/* Character Map Visual Grid when charset_probe ran */}
+          {((currentSweep.allowed_chars && currentSweep.allowed_chars.length > 0) ||
+            (currentSweep.blocked_chars && Object.keys(currentSweep.blocked_chars).length > 0)) && (
+            <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-2">
+              <div className="text-[11px] font-semibold text-[var(--text-2)]">Filename Character Map</div>
+              <div className="flex flex-wrap gap-1.5">
+                {(currentSweep.allowed_chars || []).map((ch) => (
+                  <span key={`ok-${ch}`} className="px-2 py-0.5 rounded-md bg-[var(--ok-soft)] text-[var(--ok)] text-xs font-mono">
+                    ✓ {ch}
+                  </span>
+                ))}
+                {Object.entries(currentSweep.blocked_chars || {}).map(([ch, err]) => (
+                  <span
+                    key={`err-${ch}`}
+                    title={err}
+                    className="px-2 py-0.5 rounded-md bg-[var(--err-soft)] text-[var(--err)] text-xs font-mono"
+                  >
+                    ✗ {ch}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="overflow-x-auto rounded-xl border border-[var(--border)] max-h-[340px] overflow-y-auto">
             <table className="w-full text-xs font-mono text-left" dir="ltr">
-              <thead className="bg-[var(--surface-2)] text-[var(--text-3)]">
+              <thead className="bg-[var(--surface-2)] text-[var(--text-3)] sticky top-0">
                 <tr>
                   <th className="px-3 py-2">#</th>
                   <th className="px-3 py-2">Trial</th>
@@ -176,7 +279,7 @@ export const LimitFinderView: React.FC<Props> = ({
                         </span>
                       )}
                     </td>
-                    <td className="px-3 py-1.5">{st.throughput_kbps} KB/s</td>
+                    <td className="px-3 py-1.5">{st.throughput_kbps > 0 ? `${st.throughput_kbps} KB/s` : "—"}</td>
                     <td className="px-3 py-1.5">{Math.round(st.duration_ms)}ms</td>
                     <td className="px-3 py-1.5 text-[var(--text-3)] font-sans">{st.error || "OK"}</td>
                   </tr>
@@ -195,12 +298,12 @@ export const LimitFinderView: React.FC<Props> = ({
         </h2>
         {profiles.length === 0 ? (
           <p className="text-xs text-[var(--text-4)]">
-            Run a transfer or sweep to automatically build and save a capability profile for each phone MAC.
+            Every transfer and auto-test automatically builds a saved profile for each phone MAC.
           </p>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {profiles.map((p) => (
-              <div key={p.mac} className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-1.5">
+              <div key={p.mac} className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-xs font-bold text-[var(--accent)]">{p.mac}</span>
                   <button
@@ -213,9 +316,14 @@ export const LimitFinderView: React.FC<Props> = ({
                 <div className="grid grid-cols-2 gap-1 text-[11px] font-mono text-[var(--text-3)]">
                   <span>MaxPkt: {p.negotiated_max_packet || "—"}B</span>
                   <span>Peak: {p.peak_throughput_kbps || 0} KB/s</span>
-                  <span>Best Chunk: {p.best_chunk_size || "—"}B</span>
-                  <span>Max Name: {p.max_filename_chars || "—"} ch</span>
+                  <span>Best: {p.best_chunk_size || "—"}B / {p.best_delay_ms ?? 0}ms</span>
+                  <span>MaxName: {p.max_filename_chars || "—"}ch</span>
                 </div>
+                {p.blocked_chars && Object.keys(p.blocked_chars).length > 0 && (
+                  <div className="text-[10px] font-mono text-[var(--err)]">
+                    Blocked: {Object.keys(p.blocked_chars).join(" ")}
+                  </div>
+                )}
               </div>
             ))}
           </div>

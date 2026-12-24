@@ -40,20 +40,23 @@ type RadarStatus struct {
 
 // PhoneProfile remembers discovered OBEX/Bluetooth limits for a specific phone MAC.
 type PhoneProfile struct {
-	MAC                 string  `json:"mac"`
-	Name                string  `json:"name"`
-	UpdatedAt           string  `json:"updated_at"`
-	SupportsOPP         bool    `json:"supports_opp"`
-	OPPChannel          int     `json:"opp_channel,omitempty"`
-	NegotiatedMaxPacket int     `json:"negotiated_max_packet,omitempty"`
-	BestChunkSize       int     `json:"best_chunk_size,omitempty"`
-	BestDelayMs         int     `json:"best_delay_ms,omitempty"`
-	PeakThroughputKB    float64 `json:"peak_throughput_kbps,omitempty"`
-	MaxFilenameChars    int     `json:"max_filename_chars,omitempty"`
-	NeedsUTF16BOM       *bool   `json:"needs_utf16_bom,omitempty"`
-	NeedsLengthHeader   *bool   `json:"needs_length_header,omitempty"`
-	SupportsMultiFile   *bool   `json:"supports_multi_file,omitempty"`
-	Notes               string  `json:"notes,omitempty"`
+	MAC                 string            `json:"mac"`
+	Name                string            `json:"name"`
+	UpdatedAt           string            `json:"updated_at"`
+	SupportsOPP         bool              `json:"supports_opp"`
+	OPPChannel          int               `json:"opp_channel,omitempty"`
+	NegotiatedMaxPacket int               `json:"negotiated_max_packet,omitempty"`
+	BestChunkSize       int               `json:"best_chunk_size,omitempty"`
+	BestDelayMs         int               `json:"best_delay_ms"`
+	PeakThroughputKB    float64           `json:"peak_throughput_kbps,omitempty"`
+	MaxFilenameChars    int               `json:"max_filename_chars,omitempty"`
+	MaxFileBytes        int               `json:"max_file_bytes,omitempty"`
+	AllowedChars        []string          `json:"allowed_chars,omitempty"`
+	BlockedChars        map[string]string `json:"blocked_chars,omitempty"`
+	NeedsUTF16BOM       *bool             `json:"needs_utf16_bom,omitempty"`
+	NeedsLengthHeader   *bool             `json:"needs_length_header,omitempty"`
+	SupportsMultiFile   *bool             `json:"supports_multi_file,omitempty"`
+	Notes               string            `json:"notes,omitempty"`
 }
 
 // SweepStepResult is one trial inside a Limit-Finder Sweep.
@@ -68,22 +71,28 @@ type SweepStepResult struct {
 	ChunkSize    int     `json:"chunk_size"`
 	DelayMs      int     `json:"delay_ms"`
 	FileNameSent string  `json:"file_name_sent"`
+	PayloadBytes int     `json:"payload_bytes"`
 }
 
 // SweepReport summarizes a full automated limit-finder sweep.
 type SweepReport struct {
-	ID               string            `json:"id"`
-	Suite            string            `json:"suite"` // "chunk_matrix" | "filename_ladder" | "quirks_probe"
-	TargetMAC        string            `json:"target_mac"`
-	StartedAt        string            `json:"started_at"`
-	CompletedAt      string            `json:"completed_at"`
-	TotalSteps       int               `json:"total_steps"`
-	PassedSteps      int               `json:"passed_steps"`
-	PeakThroughputKB float64           `json:"peak_throughput_kbps"`
-	BestChunkSize    int               `json:"best_chunk_size,omitempty"`
-	BestDelayMs      int               `json:"best_delay_ms,omitempty"`
-	MaxFilenameChars int               `json:"max_filename_chars,omitempty"`
-	Steps            []SweepStepResult `json:"steps"`
+	ID                  string            `json:"id"`
+	Suite               string            `json:"suite"`
+	TargetMAC           string            `json:"target_mac"`
+	StartedAt           string            `json:"started_at"`
+	CompletedAt         string            `json:"completed_at"`
+	TotalSteps          int               `json:"total_steps"`
+	PassedSteps         int               `json:"passed_steps"`
+	NegotiatedMaxPacket int               `json:"negotiated_max_packet,omitempty"`
+	PeakThroughputKB    float64           `json:"peak_throughput_kbps"`
+	BestChunkSize       int               `json:"best_chunk_size,omitempty"`
+	BestDelayMs         int               `json:"best_delay_ms"`
+	MaxFilenameChars    int               `json:"max_filename_chars,omitempty"`
+	MaxFileBytes        int               `json:"max_file_bytes,omitempty"`
+	AllowedChars        []string          `json:"allowed_chars,omitempty"`
+	BlockedChars        map[string]string `json:"blocked_chars,omitempty"`
+	LimitReached        string            `json:"limit_reached,omitempty"`
+	Steps               []SweepStepResult `json:"steps"`
 }
 
 // AutoFindResult is returned by one-click "Auto-Find My Phone".
@@ -378,7 +387,7 @@ func (s *Studio) AutoFindPhone(ctx context.Context, actor, source, intent string
 	}, nil
 }
 
-// RunSweep executes an automated limit-finder sweep and updates the phone's saved profile.
+// RunSweep executes an automated or adaptive limit-finder sweep and updates the phone's saved profile.
 func (s *Studio) RunSweep(ctx context.Context, mac, suite, actor, source, intent string) (SweepReport, error) {
 	if err := s.CheckAgentAllowed(actor, source, "run_sweep", intent); err != nil {
 		return SweepReport{}, err
@@ -391,48 +400,237 @@ func (s *Studio) RunSweep(ctx context.Context, mac, suite, actor, source, intent
 		return SweepReport{}, err
 	}
 
-	type trial struct {
-		name   string
-		preset string
-		bytes  int
-		cfg    obex.SendConfig
-	}
-	base := obex.DefaultSendConfig()
-	base.PreSendDelayMs = 800
+	s.mu.RLock()
+	prevProfile := s.profiles[normMAC]
+	s.mu.RUnlock()
 
-	var trials []trial
+	rep := SweepReport{
+		ID:           fmt.Sprintf("sweep-%d", time.Now().UnixMilli()),
+		Suite:        suite,
+		TargetMAC:    normMAC,
+		StartedAt:    time.Now().UTC().Format(time.RFC3339),
+		AllowedChars: []string{},
+		BlockedChars: map[string]string{},
+		Steps:        make([]SweepStepResult, 0, 16),
+	}
+
+	base := obex.DefaultSendConfig()
+	base.PreSendDelayMs = 600
+
+	runTrial := func(stepIdx int, name, preset string, numBytes int, cfg obex.SendConfig) SweepStepResult {
+		exp, sendErr := s.RunSend(ctx, SendRequest{
+			TargetMAC:       normMAC,
+			SyntheticPreset: preset,
+			SyntheticBytes:  numBytes,
+			Config:          &cfg,
+			Label:           fmt.Sprintf("Auto %s #%d: %s", suite, stepIdx, name),
+			Actor:           actor,
+			Source:          source,
+			Intent:          fmt.Sprintf("Auto-test %s step %d (%s)", suite, stepIdx, name),
+		})
+		st := SweepStepResult{
+			Step:         stepIdx,
+			Name:         name,
+			ChunkSize:    cfg.ChunkSize,
+			DelayMs:      cfg.InterChunkDelayMs,
+			FileNameSent: cfg.NameOverride,
+			PayloadBytes: numBytes,
+		}
+		if sendErr != nil {
+			st.Error = sendErr.Error()
+		} else {
+			st.Success = exp.Report.Success
+			st.Error = exp.Report.Error
+			st.DurationMs = exp.Report.TotalDurationMs
+			st.ThroughputKB = exp.Report.AvgThroughputKB
+			st.NegotiatedMP = exp.Report.NegotiatedMaxPkt
+			st.PayloadBytes = exp.Report.PayloadBytes
+			if st.NegotiatedMP > 0 {
+				rep.NegotiatedMaxPacket = st.NegotiatedMP
+			}
+			if st.Success {
+				rep.PassedSteps++
+				if st.ThroughputKB > rep.PeakThroughputKB {
+					rep.PeakThroughputKB = st.ThroughputKB
+					rep.BestChunkSize = st.ChunkSize
+					rep.BestDelayMs = st.DelayMs
+				}
+			}
+		}
+		rep.Steps = append(rep.Steps, st)
+		rep.TotalSteps = len(rep.Steps)
+		s.Publish("sweep_progress", rep)
+		return st
+	}
+
+	makeNameOfLen := func(n int) string {
+		prefix := fmt.Sprintf("len%04d_", n)
+		pad := n - len(prefix) - 4
+		if pad < 1 {
+			pad = 1
+		}
+		return prefix + strings.Repeat("a", pad) + ".txt"
+	}
+
+	s.LogActivity(actor, source, "run_sweep", intent, normMAC, "running", fmt.Sprintf("Running adaptive %s auto-test...", suite))
+	s.Publish("sweep_progress", rep)
+
 	switch suite {
+	case "filename_escalate":
+		// Resume from last saved passing length (or start at 64) and escalate until failure, then binary search!
+		low := prevProfile.MaxFilenameChars
+		if low < 64 {
+			low = 64
+		}
+		cur := low
+		lastPass := 0
+		firstFail := 0
+		step := 0
+
+		for cur <= 1024 && ctx.Err() == nil {
+			step++
+			c := base
+			c.Method = obex.MethodPromptOnlyProbe
+			c.NameOverride = makeNameOfLen(cur)
+			res := runTrial(step, fmt.Sprintf("%d chars", len(c.NameOverride)), "prompt_0b", 0, c)
+			if res.Success {
+				lastPass = len(c.NameOverride)
+				rep.MaxFilenameChars = lastPass
+				if cur < 256 {
+					cur += 32
+				} else {
+					cur += 64
+				}
+			} else {
+				firstFail = len(c.NameOverride)
+				break
+			}
+		}
+
+		// Binary search between lastPass and firstFail to find the exact 1-char ceiling
+		if lastPass > 0 && firstFail > lastPass+1 {
+			lo, hi := lastPass, firstFail
+			for hi-lo > 1 && ctx.Err() == nil {
+				mid := (lo + hi) / 2
+				step++
+				c := base
+				c.Method = obex.MethodPromptOnlyProbe
+				c.NameOverride = makeNameOfLen(mid)
+				res := runTrial(step, fmt.Sprintf("bisect %d chars", len(c.NameOverride)), "prompt_0b", 0, c)
+				if res.Success {
+					lo = len(c.NameOverride)
+					rep.MaxFilenameChars = lo
+				} else {
+					hi = len(c.NameOverride)
+				}
+			}
+			rep.LimitReached = fmt.Sprintf("Exact max filename length = %d chars (failed at %d chars)", lo, hi)
+		} else if lastPass > 0 {
+			rep.LimitReached = fmt.Sprintf("Passed up to %d chars without hitting limit", lastPass)
+		}
+
+	case "charset_probe":
+		chars := []struct {
+			label string
+			ch    string
+		}{
+			{"?", "?"}, {"*", "*"}, {":", ":"}, {"/", "/"}, {"\\", "\\"},
+			{"<", "<"}, {">", ">"}, {"|", "|"}, {"\"", "\""}, {"newline", "\n"},
+			{"!", "!"}, {"@", "@"}, {"#", "#"}, {"$", "$"}, {"%", "%"},
+			{"&", "&"}, {"( )", "()"}, {"[ ]", "[]"}, {"'", "'"}, {";", ";"},
+			{"space", " "}, {"Hebrew א", "א"}, {"Arabic م", "م"}, {"Emoji 😀", "😀"},
+		}
+		for i, item := range chars {
+			if ctx.Err() != nil {
+				break
+			}
+			c := base
+			c.Method = obex.MethodPromptOnlyProbe
+			c.NameOverride = fmt.Sprintf("t_%s_x.txt", item.ch)
+			res := runTrial(i+1, fmt.Sprintf("char %s", item.label), "prompt_0b", 0, c)
+			if res.Success {
+				rep.AllowedChars = append(rep.AllowedChars, item.label)
+			} else {
+				rep.BlockedChars[item.label] = res.Error
+			}
+		}
+		rep.LimitReached = fmt.Sprintf("%d allowed, %d blocked", len(rep.AllowedChars), len(rep.BlockedChars))
+
+	case "size_escalate":
+		// Escalate from last saved MaxFileBytes (or 100KB) until failure
+		sizes := []int{100 * 1024, 256 * 1024, 512 * 1024, 1024 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024, 8 * 1024 * 1024}
+		step := 0
+		for _, sz := range sizes {
+			if prevProfile.MaxFileBytes > 0 && sz <= prevProfile.MaxFileBytes {
+				continue
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			step++
+			c := base
+			c.ChunkSize = 8192
+			c.InterChunkDelayMs = 0
+			c.NameOverride = fmt.Sprintf("size_%dKB.bin", sz/1024)
+			res := runTrial(step, fmt.Sprintf("%d KB (0ms)", sz/1024), "custom_bytes", sz, c)
+			if res.Success {
+				rep.MaxFileBytes = sz
+			} else {
+				rep.LimitReached = fmt.Sprintf("Stopped at %d KB: %s", sz/1024, res.Error)
+				break
+			}
+		}
+		if rep.LimitReached == "" && rep.MaxFileBytes > 0 {
+			rep.LimitReached = fmt.Sprintf("Passed up to %d KB", rep.MaxFileBytes/1024)
+		}
+
+	case "speed_tuner":
+		// 100KB sustained throughput test across pacing delays (0, 5, 10, 20, 30ms)
+		delays := []int{0, 5, 10, 20, 30}
+		step := 0
+		for _, dl := range delays {
+			if ctx.Err() != nil {
+				break
+			}
+			step++
+			c := base
+			c.ChunkSize = 16384
+			c.InterChunkDelayMs = dl
+			c.NameOverride = fmt.Sprintf("speed_100kb_%dms.bin", dl)
+			runTrial(step, fmt.Sprintf("100KB · maxPkt / %dms", dl), "bin_100kb", 102400, c)
+		}
+		rep.LimitReached = fmt.Sprintf("Peak sustained speed: %.2f KB/s at %dB / %dms", rep.PeakThroughputKB, rep.BestChunkSize, rep.BestDelayMs)
+
 	case "chunk_matrix":
+		step := 0
 		for _, ch := range []int{1024, 4096, 8192, 16384} {
 			for _, dl := range []int{0, 10, 30} {
+				if ctx.Err() != nil {
+					break
+				}
+				step++
 				c := base
 				c.ChunkSize = ch
 				c.InterChunkDelayMs = dl
 				c.NameOverride = fmt.Sprintf("sweep_%dB_%dms.bin", ch, dl)
-				trials = append(trials, trial{
-					name:   fmt.Sprintf("%dB / %dms", ch, dl),
-					preset: "custom_bytes",
-					bytes:  32768,
-					cfg:    c,
-				})
+				runTrial(step, fmt.Sprintf("%dB / %dms", ch, dl), "custom_bytes", 32768, c)
 			}
 		}
+
 	case "filename_ladder":
-		for _, n := range []int{16, 32, 40, 64, 96, 128} {
+		for i, n := range []int{16, 32, 40, 64, 96, 128} {
+			if ctx.Err() != nil {
+				break
+			}
 			c := base
 			c.Method = obex.MethodPromptOnlyProbe
-			prefix := fmt.Sprintf("len%03d_", n)
-			pad := n - len(prefix) - 4
-			if pad < 1 {
-				pad = 1
+			c.NameOverride = makeNameOfLen(n)
+			res := runTrial(i+1, fmt.Sprintf("%d-char filename", len(c.NameOverride)), "prompt_0b", 0, c)
+			if res.Success && len(c.NameOverride) > rep.MaxFilenameChars {
+				rep.MaxFilenameChars = len(c.NameOverride)
 			}
-			c.NameOverride = prefix + strings.Repeat("a", pad) + ".txt"
-			trials = append(trials, trial{
-				name:   fmt.Sprintf("%d-char filename", len(c.NameOverride)),
-				preset: "prompt_0b",
-				cfg:    c,
-			})
 		}
+
 	case "quirks_probe":
 		c1 := base
 		c1.NameOverride = "שלום_bom.jpg"
@@ -450,74 +648,26 @@ func (s *Studio) RunSweep(ctx context.Context, mac, suite, actor, source, intent
 		c5.Method = obex.MethodMultiFileSession
 		c5.MultiFileCount = 2
 		c5.NameOverride = "multi.jpg"
-		trials = []trial{
-			{name: "Hebrew UTF-16BE + BOM", preset: "nokia_jpg", cfg: c1},
-			{name: "Hebrew UTF-16BE NO BOM", preset: "nokia_jpg", cfg: c2},
-			{name: "Omit Length (0xC3)", preset: "text_1kb", cfg: c3},
-			{name: "With MIME Type (0x42)", preset: "nokia_jpg", cfg: c4},
-			{name: "Multi-File Single Session (2x)", preset: "nokia_jpg", cfg: c5},
+		trials := []struct {
+			name   string
+			preset string
+			cfg    obex.SendConfig
+		}{
+			{"Hebrew UTF-16BE + BOM", "nokia_jpg", c1},
+			{"Hebrew UTF-16BE NO BOM", "nokia_jpg", c2},
+			{"Omit Length (0xC3)", "text_1kb", c3},
+			{"With MIME Type (0x42)", "nokia_jpg", c4},
+			{"Multi-File Single Session (2x)", "nokia_jpg", c5},
 		}
-	default:
-		return SweepReport{}, fmt.Errorf("unknown sweep suite %q (expected chunk_matrix, filename_ladder, or quirks_probe)", suite)
-	}
-
-	rep := SweepReport{
-		ID:         fmt.Sprintf("sweep-%d", time.Now().UnixMilli()),
-		Suite:      suite,
-		TargetMAC:  normMAC,
-		StartedAt:  time.Now().UTC().Format(time.RFC3339),
-		TotalSteps: len(trials),
-		Steps:      make([]SweepStepResult, 0, len(trials)),
-	}
-
-	s.LogActivity(actor, source, "run_sweep", intent, normMAC, "running", fmt.Sprintf("Running %s sweep (%d steps)...", suite, len(trials)))
-	s.Publish("sweep_progress", rep)
-
-	for i, tr := range trials {
-		select {
-		case <-ctx.Done():
-			break
-		default:
-		}
-		exp, err := s.RunSend(ctx, SendRequest{
-			TargetMAC:       normMAC,
-			SyntheticPreset: tr.preset,
-			SyntheticBytes:  tr.bytes,
-			Config:          &tr.cfg,
-			Label:           fmt.Sprintf("Sweep %s [%d/%d]: %s", suite, i+1, len(trials), tr.name),
-			Actor:           actor,
-			Source:          source,
-			Intent:          fmt.Sprintf("Sweep %s step %d/%d (%s)", suite, i+1, len(trials), tr.name),
-		})
-		step := SweepStepResult{
-			Step:         i + 1,
-			Name:         tr.name,
-			ChunkSize:    tr.cfg.ChunkSize,
-			DelayMs:      tr.cfg.InterChunkDelayMs,
-			FileNameSent: tr.cfg.NameOverride,
-		}
-		if err != nil {
-			step.Error = err.Error()
-		} else {
-			step.Success = exp.Report.Success
-			step.Error = exp.Report.Error
-			step.DurationMs = exp.Report.TotalDurationMs
-			step.ThroughputKB = exp.Report.AvgThroughputKB
-			step.NegotiatedMP = exp.Report.NegotiatedMaxPkt
-			if step.Success {
-				rep.PassedSteps++
-				if step.ThroughputKB > rep.PeakThroughputKB {
-					rep.PeakThroughputKB = step.ThroughputKB
-					rep.BestChunkSize = step.ChunkSize
-					rep.BestDelayMs = step.DelayMs
-				}
-				if suite == "filename_ladder" && len(step.FileNameSent) > rep.MaxFilenameChars {
-					rep.MaxFilenameChars = len(step.FileNameSent)
-				}
+		for i, tr := range trials {
+			if ctx.Err() != nil {
+				break
 			}
+			runTrial(i+1, tr.name, tr.preset, 0, tr.cfg)
 		}
-		rep.Steps = append(rep.Steps, step)
-		s.Publish("sweep_progress", rep)
+
+	default:
+		return SweepReport{}, fmt.Errorf("unknown sweep suite %q", suite)
 	}
 
 	rep.CompletedAt = time.Now().UTC().Format(time.RFC3339)
@@ -529,7 +679,7 @@ func (s *Studio) RunSweep(ctx context.Context, mac, suite, actor, source, intent
 	}
 	s.mu.Unlock()
 	s.LogActivity(actor, source, "run_sweep", intent, normMAC, "ok",
-		fmt.Sprintf("Sweep %s finished: %d/%d passed (peak %.1f KB/s)", suite, rep.PassedSteps, rep.TotalSteps, rep.PeakThroughputKB))
+		fmt.Sprintf("Auto-test %s finished: %d/%d passed (%s)", suite, rep.PassedSteps, rep.TotalSteps, rep.LimitReached))
 	s.Publish("sweep_done", rep)
 	return rep, nil
 }
@@ -541,6 +691,9 @@ func (s *Studio) updateProfileFromSweep(rep SweepReport) {
 	p.MAC = rep.TargetMAC
 	p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	p.SupportsOPP = p.SupportsOPP || rep.PassedSteps > 0
+	if rep.NegotiatedMaxPacket > 0 {
+		p.NegotiatedMaxPacket = rep.NegotiatedMaxPacket
+	}
 	if rep.PeakThroughputKB > p.PeakThroughputKB {
 		p.PeakThroughputKB = rep.PeakThroughputKB
 		p.BestChunkSize = rep.BestChunkSize
@@ -549,9 +702,18 @@ func (s *Studio) updateProfileFromSweep(rep SweepReport) {
 	if rep.MaxFilenameChars > p.MaxFilenameChars {
 		p.MaxFilenameChars = rep.MaxFilenameChars
 	}
-	for _, st := range rep.Steps {
-		if st.NegotiatedMP > 0 {
-			p.NegotiatedMaxPacket = st.NegotiatedMP
+	if rep.MaxFileBytes > p.MaxFileBytes {
+		p.MaxFileBytes = rep.MaxFileBytes
+	}
+	if len(rep.AllowedChars) > 0 {
+		p.AllowedChars = rep.AllowedChars
+	}
+	if len(rep.BlockedChars) > 0 {
+		if p.BlockedChars == nil {
+			p.BlockedChars = map[string]string{}
+		}
+		for k, v := range rep.BlockedChars {
+			p.BlockedChars[k] = v
 		}
 	}
 	s.profiles[rep.TargetMAC] = p

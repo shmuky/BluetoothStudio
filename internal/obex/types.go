@@ -217,7 +217,11 @@ func (c SendConfig) ResolvePushTimeout(contentLength int) time.Duration {
 	if chunkSize <= 0 {
 		chunkSize = DefaultChunkSize
 	}
-	estChunks := int(math.Ceil(float64(contentLength) / float64(chunkSize)))
+	effectiveLen := contentLength
+	if c.Method == MethodMultiFileSession && c.MultiFileCount > 1 {
+		effectiveLen = contentLength * c.MultiFileCount
+	}
+	estChunks := int(math.Ceil(float64(effectiveLen) / float64(chunkSize)))
 	if estChunks < 1 {
 		estChunks = 1
 	}
