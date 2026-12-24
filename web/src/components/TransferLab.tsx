@@ -71,17 +71,38 @@ export const TransferLab: React.FC<Props> = ({
   const [pickedFile, setPickedFile] = useState<{ name: string; size: number; b64: string } | null>(null);
   const [sending, setSending] = useState(false);
   const [editValues, setEditValues] = useState(false);
+  const [randomName, setRandomName] = useState(false);
+  const [randomPreview, setRandomPreview] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const effectiveName =
-    config.name_override?.trim() ||
-    (sourceMode === "file" && pickedFile
+  const baseSubmissionName =
+    sourceMode === "file" && pickedFile
       ? pickedFile.name
       : preset === "nokia_jpg"
       ? "nokia_240x320.jpg"
+      : preset === "text_1kb"
+      ? "test_1kb.txt"
       : preset === "prompt_0b"
       ? "Hello Nokia"
-      : preset + ".bin");
+      : preset + ".bin";
+
+  const makeRandomAlnumName = (baseName: string) => {
+    const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let token = "";
+    for (let i = 0; i < 8; i++) {
+      token += chars[Math.floor(Math.random() * chars.length)];
+    }
+    const dot = baseName.lastIndexOf(".");
+    const ext =
+      dot > 0 && dot < baseName.length - 1
+        ? baseName.slice(dot).replace(/[^a-zA-Z0-9.]/g, "")
+        : "";
+    return ext ? `${token}${ext}` : token;
+  };
+
+  const effectiveName = randomName
+    ? randomPreview || makeRandomAlnumName(baseSubmissionName)
+    : config.name_override?.trim() || baseSubmissionName;
 
   const effectiveSize =
     sourceMode === "file" && pickedFile
@@ -110,6 +131,9 @@ export const TransferLab: React.FC<Props> = ({
       const b64 = typeof reader.result === "string" ? reader.result : "";
       setPickedFile({ name: f.name, size: f.size, b64 });
       setSourceMode("file");
+      if (randomName) {
+        setRandomPreview(makeRandomAlnumName(f.name));
+      }
     };
     reader.readAsDataURL(f);
   };
@@ -130,9 +154,15 @@ export const TransferLab: React.FC<Props> = ({
     }
     setSending(true);
     try {
+      let sendConfig = config;
+      if (randomName) {
+        const chosen = makeRandomAlnumName(baseSubmissionName);
+        setRandomPreview(chosen);
+        sendConfig = { ...config, name_override: chosen };
+      }
       const payload: Record<string, unknown> = {
         target_mac: targetMAC.trim(),
-        config,
+        config: sendConfig,
         intent: "Manual OBEX push",
       };
       if (sourceMode === "file" && pickedFile) {
@@ -195,8 +225,20 @@ export const TransferLab: React.FC<Props> = ({
                 if (e.target.value === "__file__") {
                   fileInputRef.current?.click();
                 } else {
+                  const nextPreset = e.target.value;
                   setSourceMode("preset");
-                  setPreset(e.target.value);
+                  setPreset(nextPreset);
+                  if (randomName) {
+                    const nextBase =
+                      nextPreset === "nokia_jpg"
+                        ? "nokia_240x320.jpg"
+                        : nextPreset === "text_1kb"
+                        ? "test_1kb.txt"
+                        : nextPreset === "prompt_0b"
+                        ? "Hello Nokia"
+                        : nextPreset + ".bin";
+                    setRandomPreview(makeRandomAlnumName(nextBase));
+                  }
                 }
               }}
               className="studio-input flex-1 px-2.5 py-2 text-xs"
@@ -218,14 +260,37 @@ export const TransferLab: React.FC<Props> = ({
             <input ref={fileInputRef} type="file" className="hidden" onChange={handleFilePick} />
           </div>
 
-          {/* Filename Override */}
-          <div className="lg:col-span-4">
+          {/* Filename Override + Random Alphanumeric Name Checkbox */}
+          <div className="lg:col-span-4 flex items-center gap-2">
             <input
-              value={config.name_override ?? ""}
+              value={randomName ? effectiveName : config.name_override ?? ""}
+              disabled={randomName}
               onChange={(e) => patch({ name_override: e.target.value })}
               placeholder={he ? "שם קובץ שיוצג בטלפון (אופציונלי)..." : "Filename on phone (optional override)..."}
-              className="studio-input w-full px-3 py-2 text-xs font-mono"
+              className="studio-input flex-1 min-w-0 px-3 py-2 text-xs font-mono disabled:opacity-70"
             />
+            <label
+              title={
+                he
+                  ? "יוצר שם אקראי מאותיות ומספרים (a-z, 0-9) עם סיומת מתאימה בכל שליחה"
+                  : "Generates a random alphanumeric name (a-z, 0-9) with matching extension on each push"
+              }
+              className="inline-flex items-center gap-1.5 text-xs text-[var(--text-2)] whitespace-nowrap cursor-pointer select-none px-2 py-2 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--accent)]"
+            >
+              <input
+                type="checkbox"
+                checked={randomName}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setRandomName(checked);
+                  if (checked) {
+                    setRandomPreview(makeRandomAlnumName(baseSubmissionName));
+                  }
+                }}
+                className="accent-[var(--accent)]"
+              />
+              <span>{he ? "שם אקראי" : "Random Name"}</span>
+            </label>
           </div>
 
           {/* Push / Abort */}
