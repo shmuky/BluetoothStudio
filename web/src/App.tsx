@@ -6,16 +6,25 @@ import {
   DownloadCloud,
   Activity,
   FlaskConical,
-  Link2,
+  Radar,
+  Gauge,
   History,
   BookOpen,
   Bot,
   AlertCircle,
   CheckCircle2,
+  Power,
+  Sun,
+  Moon,
+  Languages,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Smartphone,
 } from "lucide-react";
 import { api } from "./api";
 import { TransferLab } from "./components/TransferLab";
 import { PairingPanel } from "./components/PairingPanel";
+import { LimitFinderView } from "./components/LimitFinderView";
 import {
   AgentActivityView,
   ExperimentHistoryView,
@@ -27,20 +36,35 @@ import type {
   PacketTrace,
   SendConfig,
   StateSnapshot,
+  SweepReport,
   UpdateCheckResult,
 } from "./types";
 
-type Tab = "lab" | "pairing" | "history" | "limits" | "agent";
+type Tab = "lab" | "pairing" | "sweeps" | "history" | "limits" | "agent";
 
 export default function App() {
   const [state, setState] = useState<StateSnapshot | null>(null);
   const [tab, setTab] = useState<Tab>("lab");
   const [targetMAC, setTargetMAC] = useState("");
   const [livePackets, setLivePackets] = useState<PacketTrace[]>([]);
+  const [activeSweep, setActiveSweep] = useState<SweepReport | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [waking, setWaking] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [lightTheme, setLightTheme] = useState(false);
+  const [he, setHe] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("light", lightTheme);
+  }, [lightTheme]);
+
+  useEffect(() => {
+    document.documentElement.dir = he ? "rtl" : "ltr";
+    document.documentElement.lang = he ? "he" : "en";
+  }, [he]);
 
   const loadState = async () => {
     try {
@@ -51,12 +75,18 @@ export default function App() {
         discovered_devices: raw.discovered_devices ?? [],
         recent_activity: raw.recent_activity ?? [],
         experiments: raw.experiments ?? [],
+        sweeps: raw.sweeps ?? [],
+        profiles: raw.profiles ?? [],
         inbound_files: raw.inbound_files ?? [],
         knowledge_base: raw.knowledge_base ?? [],
+        prefs: raw.prefs ?? { auto_wake_bluetooth: true, radio_watchdog: false, radar_interval_sec: 12 },
+        radar: raw.radar ?? { running: false, interval_sec: 12, found_count: 0, dumb_phones: 0 },
       };
       setState(snap);
       if (!targetMAC && snap.paired_devices.length > 0) {
-        setTargetMAC(snap.paired_devices[0].address);
+        const preferred =
+          snap.paired_devices.find((d) => d.is_likely_dumb_phone) || snap.paired_devices[0];
+        setTargetMAC(preferred.address);
       }
     } catch (e: unknown) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
@@ -66,11 +96,18 @@ export default function App() {
   useEffect(() => {
     loadState();
 
-    // Live SSE synchronization so IronHost agent CLI commands immediately appear in the UI
     const es = new EventSource("/api/events");
     es.addEventListener("config", (e) => {
       const ev = JSON.parse((e as MessageEvent).data);
       setState((prev) => (prev ? { ...prev, config: ev.payload } : prev));
+    });
+    es.addEventListener("prefs", (e) => {
+      const ev = JSON.parse((e as MessageEvent).data);
+      setState((prev) => (prev ? { ...prev, prefs: ev.payload } : prev));
+    });
+    es.addEventListener("radar", (e) => {
+      const ev = JSON.parse((e as MessageEvent).data);
+      setState((prev) => (prev ? { ...prev, radar: ev.payload } : prev));
     });
     es.addEventListener("adapter", (e) => {
       const ev = JSON.parse((e as MessageEvent).data);
@@ -78,11 +115,11 @@ export default function App() {
     });
     es.addEventListener("paired", (e) => {
       const ev = JSON.parse((e as MessageEvent).data);
-      setState((prev) => (prev ? { ...prev, paired_devices: ev.payload } : prev));
+      setState((prev) => (prev ? { ...prev, paired_devices: ev.payload ?? [] } : prev));
     });
     es.addEventListener("discovered", (e) => {
       const ev = JSON.parse((e as MessageEvent).data);
-      setState((prev) => (prev ? { ...prev, discovered_devices: ev.payload } : prev));
+      setState((prev) => (prev ? { ...prev, discovered_devices: ev.payload ?? [] } : prev));
     });
     es.addEventListener("agent_lock", (e) => {
       const ev = JSON.parse((e as MessageEvent).data);
@@ -103,6 +140,20 @@ export default function App() {
       const ev = JSON.parse((e as MessageEvent).data);
       const rec = ev.payload as ExperimentRecord;
       setState((prev) => (prev ? { ...prev, experiments: [rec, ...prev.experiments] } : prev));
+    });
+    es.addEventListener("sweep_progress", (e) => {
+      const ev = JSON.parse((e as MessageEvent).data);
+      setActiveSweep(ev.payload as SweepReport);
+    });
+    es.addEventListener("sweep_done", (e) => {
+      const ev = JSON.parse((e as MessageEvent).data);
+      const rep = ev.payload as SweepReport;
+      setActiveSweep(null);
+      setState((prev) => (prev ? { ...prev, sweeps: [rep, ...prev.sweeps] } : prev));
+    });
+    es.addEventListener("profiles", (e) => {
+      const ev = JSON.parse((e as MessageEvent).data);
+      setState((prev) => (prev ? { ...prev, profiles: ev.payload ?? [] } : prev));
     });
     es.addEventListener("activity", (e) => {
       const ev = JSON.parse((e as MessageEvent).data);
@@ -132,7 +183,7 @@ export default function App() {
     try {
       await api.updateConfig(cfg);
     } catch {
-      // ignore transient edit debounce
+      /* ignore transient debounce */
     }
   };
 
@@ -145,18 +196,27 @@ export default function App() {
     }
   };
 
+  const handleWakeRadio = async () => {
+    setWaking(true);
+    try {
+      const res = await api.wakeRadio();
+      setNoticeMsg(res.message || "Bluetooth radio is ON.");
+      await loadState();
+    } catch (e: unknown) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWaking(false);
+    }
+  };
+
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
     try {
       const res = await api.checkUpdate();
       setUpdateInfo(res);
-      if (res.error) {
-        setNoticeMsg(`Update check (${res.channel}): ${res.error}`);
-      } else if (res.update_available) {
-        setNoticeMsg(`Update ${res.latest_version} is available from ${res.base_url}!`);
-      } else {
-        setNoticeMsg(`Bluetooth Studio ${res.current_version} is up to date.`);
-      }
+      if (res.error) setNoticeMsg(`Update check: ${res.error}`);
+      else if (res.update_available) setNoticeMsg(`v${res.latest_version} is available from Iron Releases!`);
+      else setNoticeMsg(`Bluetooth Studio v${res.current_version} is up to date.`);
     } catch (e: unknown) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
     } finally {
@@ -167,7 +227,7 @@ export default function App() {
   const handleApplyUpdate = async () => {
     try {
       const res = await api.applyUpdate();
-      setNoticeMsg(`Installed ${res.latest_version}! Restart Bluetooth Studio to run the new version.`);
+      setNoticeMsg(`Installed v${res.latest_version}! Restart Bluetooth Studio to apply.`);
     } catch (e: unknown) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
     }
@@ -175,191 +235,309 @@ export default function App() {
 
   if (!state) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-slate-400 text-sm">
+      <div className="min-h-screen flex items-center justify-center text-[var(--text-3)] text-sm">
         Connecting to Bluetooth Studio engine...
       </div>
     );
   }
 
+  const allDevices = [...state.paired_devices, ...state.discovered_devices].filter(
+    (d, idx, arr) => arr.findIndex((x) => x.address === d.address) === idx
+  );
+  const selectedDevice = allDevices.find((d) => d.address === targetMAC);
   const latestAgentActivity = state.recent_activity.find((a) => a.actor !== "user");
+  const radioOn = state.adapter.power_state === "on";
+
+  const navItems: Array<{ id: Tab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: string | number; pulse?: boolean }> = [
+    { id: "lab", label: he ? "מעבדת העברה" : "Transfer Lab", icon: FlaskConical, pulse: state.active_transfer.active },
+    { id: "pairing", label: he ? "רדאר וצימוד" : "Radar & Pairing", icon: Radar, badge: allDevices.length || undefined, pulse: state.radar.running },
+    { id: "sweeps", label: he ? "מאתר גבולות" : "Limit-Finder", icon: Gauge, badge: state.profiles.length || undefined },
+    { id: "history", label: he ? "היסטוריית ניסויים" : "Experiments", icon: History, badge: state.experiments.length || undefined },
+    { id: "limits", label: he ? "גבולות נוקיה" : "Nokia Reference", icon: BookOpen },
+    { id: "agent", label: he ? "סוכני IronHost" : "IronHost Agents", icon: Activity, badge: state.recent_activity.length || undefined },
+  ];
 
   return (
-    <div className="min-h-screen flex flex-col">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-20 border-b border-slate-800 bg-slate-950/90 backdrop-blur px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-sky-500/15 border border-sky-500/40 flex items-center justify-center text-sky-400">
-            <Bluetooth className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-bold tracking-tight text-slate-100">Bluetooth Studio</h1>
-              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-700">
-                {state.adapter.os.toUpperCase()} · v{state.version}
-              </span>
+    <div className="min-h-screen flex bg-[var(--bg)] text-[var(--text)]">
+      {/* Left Navigation Rail */}
+      <aside
+        className={`sticky top-0 h-screen shrink-0 border-e border-[var(--border)] bg-[var(--surface)] flex flex-col justify-between transition-all ${
+          railCollapsed ? "w-[64px]" : "w-[228px]"
+        }`}
+      >
+        <div className="p-3 space-y-4">
+          {/* Brand */}
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)]/40 flex items-center justify-center text-[var(--accent)] shrink-0">
+                <Bluetooth className="w-4 h-4" />
+              </div>
+              {!railCollapsed && (
+                <div className="min-w-0">
+                  <div className="text-sm font-bold tracking-tight truncate">Bluetooth Studio</div>
+                  <div className="text-[10px] font-mono text-[var(--text-4)]">
+                    {state.adapter.os.toUpperCase()} · v{state.version}
+                  </div>
+                </div>
+              )}
             </div>
-            <p className="text-[11px] text-slate-400 font-mono">
-              Adapter: {state.adapter.presented_name || "No Radio"} ({state.adapter.address || "—"}) ·{" "}
-              <span className={state.adapter.power_state === "on" ? "text-emerald-400" : "text-amber-400"}>
-                {state.adapter.power_state}
-              </span>
-            </p>
+            <button
+              onClick={() => setRailCollapsed(!railCollapsed)}
+              className="p-1 rounded-md text-[var(--text-4)] hover:text-[var(--text)] cursor-pointer"
+              title="Toggle sidebar"
+            >
+              {railCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            </button>
+          </div>
+
+          {/* Nav Links */}
+          <nav className="space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setTab(item.id)}
+                  title={item.label}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                    active
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)] font-semibold"
+                      : "text-[var(--text-3)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    {!railCollapsed && <span className="truncate">{item.label}</span>}
+                  </span>
+                  {!railCollapsed && (
+                    <span className="flex items-center gap-1.5">
+                      {item.pulse && <span className="w-2 h-2 rounded-full bg-[var(--ok)] animate-pulse" />}
+                      {item.badge !== undefined && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-[var(--bg)] text-[var(--text-3)]">
+                          {item.badge}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Bottom Utility Controls */}
+        <div className="p-3 border-t border-[var(--border)] space-y-2">
+          <div className="flex items-center justify-center gap-1.5">
+            <button
+              onClick={() => setLightTheme(!lightTheme)}
+              className="flex-1 py-1.5 rounded-lg bg-[var(--surface-2)] hover:bg-[var(--surface-3)] text-[var(--text-2)] inline-flex items-center justify-center gap-1 text-[11px] cursor-pointer"
+              title="Toggle Light / Dark theme"
+            >
+              {lightTheme ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+              {!railCollapsed && (lightTheme ? "Dark" : "Light")}
+            </button>
+            <button
+              onClick={() => setHe(!he)}
+              className="flex-1 py-1.5 rounded-lg bg-[var(--surface-2)] hover:bg-[var(--surface-3)] text-[var(--text-2)] inline-flex items-center justify-center gap-1 text-[11px] cursor-pointer"
+              title="Switch English / Hebrew (RTL)"
+            >
+              <Languages className="w-3.5 h-3.5" />
+              {!railCollapsed && (he ? "EN" : "עב")}
+            </button>
           </div>
         </div>
+      </aside>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={handleToggleLock}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 border ${
-              state.agent_locked
-                ? "bg-amber-500/20 border-amber-500/50 text-amber-300"
-                : "bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800"
-            }`}
-            title="Lock or unlock AI agent CLI/API commands coming from IronHost"
-          >
-            {state.agent_locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-            {state.agent_locked ? "Agent Locked" : "Agent Control Open"}
-          </button>
-
-          {updateInfo?.update_available ? (
-            <button
-              onClick={handleApplyUpdate}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 inline-flex items-center gap-1.5"
-            >
-              <DownloadCloud className="w-3.5 h-3.5" /> Install v{updateInfo.latest_version}
-            </button>
-          ) : (
-            <button
-              disabled={checkingUpdate}
-              onClick={handleCheckUpdate}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 inline-flex items-center gap-1.5"
-            >
-              <DownloadCloud className="w-3.5 h-3.5" />
-              {checkingUpdate ? "Checking..." : "Iron Update"}
-            </button>
-          )}
-        </div>
-      </header>
-
-      {/* Live IronHost Agent Visibility Banner */}
-      {latestAgentActivity && (
-        <div className="bg-sky-950/40 border-b border-sky-900/60 px-5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            <Bot className="w-4 h-4 text-sky-400 shrink-0" />
-            <span className="font-semibold text-sky-300">{latestAgentActivity.actor}</span>
-            <span className="font-mono text-slate-300">{latestAgentActivity.action}</span>
-            {latestAgentActivity.intent && (
-              <span className="text-slate-300">— &ldquo;{latestAgentActivity.intent}&rdquo;</span>
+      {/* Right Main Area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Sleek Command Top Bar */}
+        <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--surface)]/90 backdrop-blur px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+          {/* Active Target Phone & Radio Power Pill */}
+          <div className="flex flex-wrap items-center gap-2">
+            {radioOn ? (
+              <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--ok-soft)] text-[var(--ok)] text-xs font-medium">
+                <span className="w-2 h-2 rounded-full bg-[var(--ok)]" />
+                <span className="font-mono">{state.adapter.presented_name || "BT ON"}</span>
+                {state.adapter.address && (
+                  <span className="text-[10px] font-mono opacity-75 hidden sm:inline">({state.adapter.address})</span>
+                )}
+              </span>
+            ) : (
+              <button
+                disabled={waking}
+                onClick={handleWakeRadio}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--warn-soft)] border border-[var(--warn)]/40 text-[var(--warn)] text-xs font-bold cursor-pointer hover:opacity-90"
+              >
+                <Power className={`w-3.5 h-3.5 ${waking ? "animate-spin" : ""}`} />
+                {waking
+                  ? he ? "מעיר בלוטות׳..." : "Waking Bluetooth..."
+                  : he
+                  ? `בלוטות׳ כבוי (${state.adapter.hardware_name || "מתאם"}) — לחץ להפעלה`
+                  : `Bluetooth OFF${state.adapter.hardware_name ? ` (${state.adapter.hardware_name})` : ""} — Click to Wake`}
+              </button>
             )}
-          </div>
-          <span className="font-mono text-[11px] text-slate-400">{latestAgentActivity.summary}</span>
-        </div>
-      )}
 
-      {/* Alerts */}
-      {(errorMsg || noticeMsg) && (
-        <div className="px-5 pt-3 space-y-2">
-          {errorMsg && (
-            <div className="rounded-lg bg-rose-950/60 border border-rose-700/60 px-3.5 py-2 text-xs text-rose-200 flex items-center justify-between">
-              <span className="flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" /> {errorMsg}
-              </span>
-              <button onClick={() => setErrorMsg(null)} className="text-rose-300 hover:underline">
-                Dismiss
-              </button>
-            </div>
-          )}
-          {noticeMsg && (
-            <div className="rounded-lg bg-emerald-950/50 border border-emerald-700/50 px-3.5 py-2 text-xs text-emerald-200 flex items-center justify-between">
-              <span className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" /> {noticeMsg}
-              </span>
-              <button onClick={() => setNoticeMsg(null)} className="text-emerald-300 hover:underline">
-                Dismiss
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Navigation Tabs */}
-      <nav className="px-5 pt-4 flex flex-wrap gap-2 border-b border-slate-800 pb-3">
-        {[
-          { id: "lab" as Tab, label: "Transfer Lab", icon: FlaskConical },
-          { id: "pairing" as Tab, label: `Pairing & Devices (${state.paired_devices.length})`, icon: Link2 },
-          { id: "history" as Tab, label: `Experiments (${state.experiments.length})`, icon: History },
-          { id: "limits" as Tab, label: "Nokia Limits & Capabilities", icon: BookOpen },
-          { id: "agent" as Tab, label: "IronHost Agent Feed", icon: Activity },
-        ].map((t) => {
-          const Icon = t.icon;
-          const active = tab === t.id;
-          return (
             <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-2 border transition ${
-                active
-                  ? "bg-sky-500/20 border-sky-500 text-sky-300"
-                  : "bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200"
+              onClick={() => setTab("pairing")}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs text-[var(--text-2)] hover:border-[var(--accent)] cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5 text-[var(--accent)]" />
+              {selectedDevice ? (
+                <span className="font-medium">
+                  {selectedDevice.name} <span className="font-mono text-[10px] text-[var(--text-4)]">({selectedDevice.address})</span>
+                </span>
+              ) : targetMAC ? (
+                <span className="font-mono">{targetMAC}</span>
+              ) : (
+                <span className="text-[var(--text-4)]">{he ? "לא נבחר טלפון" : "No target phone"}</span>
+              )}
+            </button>
+          </div>
+
+          {/* Right: Agent Lock & Iron Auto-Update */}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleToggleLock}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border cursor-pointer ${
+                state.agent_locked
+                  ? "bg-[var(--warn-soft)] border-[var(--warn)]/40 text-[var(--warn)]"
+                  : "bg-[var(--surface-2)] border-[var(--border)] text-[var(--text-2)] hover:bg-[var(--surface-3)]"
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
-              {t.label}
+              {state.agent_locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+              {state.agent_locked ? (he ? "סוכן נעול" : "Agent Locked") : he ? "סוכן פתוח" : "Agent Open"}
             </button>
-          );
-        })}
-      </nav>
 
-      {/* Main Content */}
-      <main className="flex-1 p-5 max-w-[1600px] w-full mx-auto">
-        {tab === "lab" && (
-          <TransferLab
-            config={state.config}
-            defaults={state.btserver_defaults}
-            devices={[...state.paired_devices, ...state.discovered_devices].filter(
-              (d, idx, arr) => arr.findIndex((x) => x.address === d.address) === idx
+            {updateInfo?.update_available ? (
+              <button
+                onClick={handleApplyUpdate}
+                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--ok)] text-slate-950 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <DownloadCloud className="w-3.5 h-3.5" /> Install v{updateInfo.latest_version}
+              </button>
+            ) : (
+              <button
+                disabled={checkingUpdate}
+                onClick={handleCheckUpdate}
+                className="px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--surface-2)] hover:bg-[var(--surface-3)] border border-[var(--border)] text-[var(--text-2)] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <DownloadCloud className="w-3.5 h-3.5" />
+                {checkingUpdate ? "..." : he ? "עדכוני Iron" : "Iron Update"}
+              </button>
             )}
-            targetMAC={targetMAC}
-            onSelectTarget={setTargetMAC}
-            onConfigChange={handleConfigChange}
-            activeTransfer={state.active_transfer}
-            livePackets={livePackets}
-            lastExperiment={state.experiments[0] ?? null}
-            receiverRunning={state.receiver_running}
-            inboundFiles={state.inbound_files}
-            onError={setErrorMsg}
-          />
+          </div>
+        </header>
+
+        {/* Live IronHost Agent Activity Strip */}
+        {latestAgentActivity && (
+          <div className="bg-[var(--accent-soft)] border-b border-[var(--accent)]/20 px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <Bot className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+              <span className="font-semibold text-[var(--accent)]">{latestAgentActivity.actor}</span>
+              <span className="font-mono text-[var(--text)]">{latestAgentActivity.action}</span>
+              {latestAgentActivity.intent && (
+                <span className="text-[var(--text-2)]">— &ldquo;{latestAgentActivity.intent}&rdquo;</span>
+              )}
+            </div>
+            <span className="font-mono text-[11px] text-[var(--text-3)]">{latestAgentActivity.summary}</span>
+          </div>
         )}
-        {tab === "pairing" && (
-          <PairingPanel
-            adapter={state.adapter}
-            paired={state.paired_devices}
-            discovered={state.discovered_devices}
-            autoPair={state.auto_pair}
-            onSelectForTransfer={(mac) => {
-              setTargetMAC(mac);
-              setTab("lab");
-            }}
-            onRefresh={loadState}
-            onError={setErrorMsg}
-            onNotice={setNoticeMsg}
-          />
+
+        {/* Toast Alerts */}
+        {(errorMsg || noticeMsg) && (
+          <div className="px-5 pt-3 space-y-2">
+            {errorMsg && (
+              <div className="rounded-xl bg-[var(--err-soft)] border border-[var(--err)]/40 px-3.5 py-2 text-xs text-[var(--err)] flex items-center justify-between">
+                <span className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" /> {errorMsg}
+                </span>
+                <button onClick={() => setErrorMsg(null)} className="hover:underline cursor-pointer">
+                  Dismiss
+                </button>
+              </div>
+            )}
+            {noticeMsg && (
+              <div className="rounded-xl bg-[var(--ok-soft)] border border-[var(--ok)]/40 px-3.5 py-2 text-xs text-[var(--ok)] flex items-center justify-between">
+                <span className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" /> {noticeMsg}
+                </span>
+                <button onClick={() => setNoticeMsg(null)} className="hover:underline cursor-pointer">
+                  Dismiss
+                </button>
+              </div>
+            )}
+          </div>
         )}
-        {tab === "history" && (
-          <ExperimentHistoryView
-            experiments={state.experiments}
-            onReplayConfig={(cfg, mac) => {
-              handleConfigChange(cfg);
-              setTargetMAC(mac);
-              setTab("lab");
-            }}
-          />
-        )}
-        {tab === "limits" && <KnowledgeBaseView items={state.knowledge_base} />}
-        {tab === "agent" && (
-          <AgentActivityView activity={state.recent_activity} onNotice={setNoticeMsg} />
-        )}
-      </main>
+
+        {/* Main Workspace */}
+        <main className="flex-1 p-5 max-w-[1600px] w-full mx-auto">
+          {tab === "lab" && (
+            <TransferLab
+              he={he}
+              config={state.config}
+              defaults={state.btserver_defaults}
+              devices={allDevices}
+              targetMAC={targetMAC}
+              onSelectTarget={setTargetMAC}
+              onConfigChange={handleConfigChange}
+              activeTransfer={state.active_transfer}
+              livePackets={livePackets}
+              lastExperiment={state.experiments[0] ?? null}
+              receiverRunning={state.receiver_running}
+              inboundFiles={state.inbound_files}
+              onError={setErrorMsg}
+            />
+          )}
+          {tab === "pairing" && (
+            <PairingPanel
+              he={he}
+              adapter={state.adapter}
+              prefs={state.prefs}
+              radar={state.radar}
+              paired={state.paired_devices}
+              discovered={state.discovered_devices}
+              autoPair={state.auto_pair}
+              onSelectForTransfer={(mac) => {
+                setTargetMAC(mac);
+                setTab("lab");
+              }}
+              onRefresh={loadState}
+              onError={setErrorMsg}
+              onNotice={setNoticeMsg}
+            />
+          )}
+          {tab === "sweeps" && (
+            <LimitFinderView
+              he={he}
+              targetMAC={targetMAC}
+              sweeps={state.sweeps}
+              activeSweep={activeSweep}
+              profiles={state.profiles}
+              onSelectTarget={(mac) => {
+                setTargetMAC(mac);
+                setTab("lab");
+              }}
+              onError={setErrorMsg}
+              onNotice={setNoticeMsg}
+            />
+          )}
+          {tab === "history" && (
+            <ExperimentHistoryView
+              experiments={state.experiments}
+              onReplayConfig={(cfg, mac) => {
+                handleConfigChange(cfg);
+                setTargetMAC(mac);
+                setTab("lab");
+              }}
+            />
+          )}
+          {tab === "limits" && <KnowledgeBaseView items={state.knowledge_base} />}
+          {tab === "agent" && (
+            <AgentActivityView activity={state.recent_activity} onNotice={setNoticeMsg} />
+          )}
+        </main>
+      </div>
     </div>
   );
 }

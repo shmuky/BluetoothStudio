@@ -75,20 +75,24 @@ type ActiveTransferStatus struct {
 
 // StateSnapshot is the full studio state returned by GET /api/status and `btstudio status --json`.
 type StateSnapshot struct {
-	Version          string                       `json:"version"`
-	Adapter          bluetooth.AdapterInfo        `json:"adapter"`
-	PairedDevices    []bluetooth.DeviceInfo       `json:"paired_devices"`
-	Discovered       []bluetooth.DeviceInfo       `json:"discovered_devices"`
-	Config           obex.SendConfig              `json:"config"`
-	BtServerDefaults obex.SendConfig              `json:"btserver_defaults"`
-	AgentLocked      bool                         `json:"agent_locked"`
-	ActiveTransfer   ActiveTransferStatus         `json:"active_transfer"`
-	ReceiverRunning  bool                         `json:"receiver_running"`
-	AutoPair         AutoPairStatus               `json:"auto_pair"`
-	RecentActivity   []ActivityEntry              `json:"recent_activity"`
-	Experiments      []ExperimentRecord           `json:"experiments"`
-	InboundFiles     []obex.InboundFile           `json:"inbound_files"`
-	KnowledgeBase    []bluetooth.CapabilityItem   `json:"knowledge_base"`
+	Version          string                     `json:"version"`
+	Adapter          bluetooth.AdapterInfo      `json:"adapter"`
+	PairedDevices    []bluetooth.DeviceInfo     `json:"paired_devices"`
+	Discovered       []bluetooth.DeviceInfo     `json:"discovered_devices"`
+	Config           obex.SendConfig            `json:"config"`
+	BtServerDefaults obex.SendConfig            `json:"btserver_defaults"`
+	Prefs            StudioPrefs                `json:"prefs"`
+	Radar            RadarStatus                `json:"radar"`
+	AgentLocked      bool                       `json:"agent_locked"`
+	ActiveTransfer   ActiveTransferStatus       `json:"active_transfer"`
+	ReceiverRunning  bool                       `json:"receiver_running"`
+	AutoPair         AutoPairStatus             `json:"auto_pair"`
+	RecentActivity   []ActivityEntry            `json:"recent_activity"`
+	Experiments      []ExperimentRecord         `json:"experiments"`
+	Sweeps           []SweepReport              `json:"sweeps"`
+	Profiles         []PhoneProfile             `json:"profiles"`
+	InboundFiles     []obex.InboundFile         `json:"inbound_files"`
+	KnowledgeBase    []bluetooth.CapabilityItem `json:"knowledge_base"`
 }
 
 // Studio is the central coordinator shared between the desktop web UI and IronHost-agent CLI/API.
@@ -98,10 +102,16 @@ type Studio struct {
 	updater         *updater.Updater
 	dataDir         string
 	config          obex.SendConfig
+	prefs           StudioPrefs
+	radar           RadarStatus
+	radarCancel     context.CancelFunc
+	watchdogCancel  context.CancelFunc
 	agentLocked     bool
 	discovered      []bluetooth.DeviceInfo
 	activity        []ActivityEntry
 	experiments     []ExperimentRecord
+	sweeps          []SweepReport
+	profiles        map[string]PhoneProfile
 	inbound         []obex.InboundFile
 	activeTransfer  ActiveTransferStatus
 	transferCancel  context.CancelFunc
@@ -126,13 +136,19 @@ func New(backend bluetooth.Backend, dataDir string) *Studio {
 		updater:     updater.New(),
 		dataDir:     dataDir,
 		config:      obex.DefaultSendConfig(),
+		prefs:       defaultStudioPrefs(),
 		discovered:  []bluetooth.DeviceInfo{},
 		activity:    []ActivityEntry{},
 		experiments: []ExperimentRecord{},
+		sweeps:      []SweepReport{},
+		profiles:    map[string]PhoneProfile{},
 		inbound:     []obex.InboundFile{},
 		subs:        map[chan Event]struct{}{},
 	}
 	s.loadPersisted()
+	if s.prefs.RadioWatchdog {
+		s.startWatchdogLocked()
+	}
 	return s
 }
 
@@ -143,10 +159,22 @@ func (s *Studio) loadPersisted() {
 			s.config = cfg.Normalize()
 		}
 	}
+	if raw, err := os.ReadFile(filepath.Join(s.dataDir, "prefs.json")); err == nil {
+		var p StudioPrefs
+		if json.Unmarshal(raw, &p) == nil {
+			s.prefs = p
+		}
+	}
 	if raw, err := os.ReadFile(filepath.Join(s.dataDir, "experiments.json")); err == nil {
 		var exps []ExperimentRecord
 		if json.Unmarshal(raw, &exps) == nil {
 			s.experiments = exps
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(s.dataDir, "profiles.json")); err == nil {
+		var profs map[string]PhoneProfile
+		if json.Unmarshal(raw, &profs) == nil && profs != nil {
+			s.profiles = profs
 		}
 	}
 }
@@ -270,12 +298,16 @@ func (s *Studio) Snapshot(ctx context.Context) StateSnapshot {
 		Discovered:       nonNilCopy(s.discovered),
 		Config:           s.config,
 		BtServerDefaults: obex.DefaultSendConfig(),
+		Prefs:            s.prefs,
+		Radar:            s.radar,
 		AgentLocked:      s.agentLocked,
 		ActiveTransfer:   s.activeTransfer,
 		ReceiverRunning:  s.receiverRunning,
 		AutoPair:         s.autoPair,
 		RecentActivity:   nonNilCopy(s.activity),
 		Experiments:      nonNilCopy(s.experiments),
+		Sweeps:           nonNilCopy(s.sweeps),
+		Profiles:         s.listProfilesLocked(),
 		InboundFiles:     nonNilCopy(s.inbound),
 		KnowledgeBase:    bluetooth.DumbPhoneKnowledgeBase(),
 	}
@@ -356,9 +388,12 @@ func (s *Studio) RecoverRadio(ctx context.Context, actor, source, intent string)
 	return msg, nil
 }
 
-// Scan runs a Bluetooth Classic BR/EDR inquiry scan.
+// Scan runs a Bluetooth Classic BR/EDR inquiry scan (auto-waking radio if off & enabled).
 func (s *Studio) Scan(ctx context.Context, durationSec int, actor, source, intent string) ([]bluetooth.DeviceInfo, error) {
 	if err := s.CheckAgentAllowed(actor, source, "scan", intent); err != nil {
+		return nil, err
+	}
+	if _, _, err := s.EnsureRadioAwake(ctx, actor, source, "Auto-waking Bluetooth before Classic scan", false); err != nil {
 		return nil, err
 	}
 	if durationSec <= 0 {
@@ -378,9 +413,12 @@ func (s *Studio) Scan(ctx context.Context, durationSec int, actor, source, inten
 	return devs, nil
 }
 
-// Pair pairs with a remote Bluetooth Classic device.
+// Pair pairs with a remote Bluetooth Classic device (auto-waking radio if off & enabled).
 func (s *Studio) Pair(ctx context.Context, opts bluetooth.PairOptions, actor, source, intent string) (bluetooth.PairResult, error) {
 	if err := s.CheckAgentAllowed(actor, source, "pair", intent); err != nil {
+		return bluetooth.PairResult{}, err
+	}
+	if _, _, err := s.EnsureRadioAwake(ctx, actor, source, "Auto-waking Bluetooth before pairing", false); err != nil {
 		return bluetooth.PairResult{}, err
 	}
 	if opts.TimeoutSec <= 0 {
@@ -578,6 +616,9 @@ func (s *Studio) RunSend(ctx context.Context, req SendRequest) (ExperimentRecord
 	}
 	mac, err := bluetooth.NormalizeMAC(req.TargetMAC)
 	if err != nil {
+		return ExperimentRecord{}, err
+	}
+	if _, _, err := s.EnsureRadioAwake(ctx, req.Actor, req.Source, "Auto-waking Bluetooth before OBEX transfer", false); err != nil {
 		return ExperimentRecord{}, err
 	}
 

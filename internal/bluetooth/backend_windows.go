@@ -181,11 +181,19 @@ func (b *windowsBackend) GetAdapterInfo(ctx context.Context) (AdapterInfo, error
 		OS:            "windows",
 		BackendName:   "Windows Win32 bthprops.cpl + Winsock2 AF_BTH RFCOMM",
 		CanRenameLive: false,
+		WakeSupported: true,
 		RenameNote:    "Windows Bluetooth Classic has no per-peer friendly name API — it always presents the Windows computer name. Change via: Rename-Computer -NewName \"<name>\" -Restart (or use Ubuntu/BlueZ for live per-experiment adapter renaming).",
 		PowerState:    "not_found",
 	}
 	hRadio, err := b.openFirstRadio()
 	if err != nil {
+		// Even when Bluetooth is switched OFF in Windows Settings, detect the physical radio via PnP!
+		if hwName := probeWindowsBluetoothHardware(ctx); hwName != "" {
+			info.HardwarePresent = true
+			info.HardwareName = hwName
+			info.PowerState = "off"
+			return info, nil
+		}
 		return info, err
 	}
 	defer syscall.CloseHandle(hRadio)
@@ -202,6 +210,7 @@ func (b *windowsBackend) GetAdapterInfo(ctx context.Context) (AdapterInfo, error
 
 	name := windows.UTF16ToString(ri.szName[:])
 	info.Available = true
+	info.HardwarePresent = true
 	info.Address = formatWinBTAddr(ri.address)
 	info.PresentedName = name
 	info.SystemName = name
@@ -214,6 +223,17 @@ func (b *windowsBackend) GetAdapterInfo(ctx context.Context) (AdapterInfo, error
 	}
 	info.Manufacturer = fmt.Sprintf("0x%04X", ri.manufacturer)
 	return info, nil
+}
+
+func probeWindowsBluetoothHardware(ctx context.Context) string {
+	pCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	ps := `$ProgressPreference='SilentlyContinue'; $d = Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -notmatch '^(BTHENUM|BTHLEDEVICE|BTHLE|BTH\\|SWD\\BTH)' } | Select-Object -First 1; if ($d) { Write-Output $d.FriendlyName }`
+	out, err := exec.CommandContext(pCtx, "powershell", "-NoProfile", "-Command", ps).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func (b *windowsBackend) SetPresentedName(ctx context.Context, name string) (AdapterInfo, error) {
@@ -247,14 +267,47 @@ func (b *windowsBackend) SetRadioMode(ctx context.Context, connectable, discover
 }
 
 func (b *windowsBackend) RecoverRadio(ctx context.Context) (string, error) {
+	// Tier 1: Soft-enable if Win32 already has a radio handle
 	if info, err := b.SetRadioMode(ctx, true, false); err == nil && info.PowerState == "on" {
-		return fmt.Sprintf("Soft-enabled Windows Bluetooth radio %s (%s) in Connectable mode.", info.Address, info.PresentedName), nil
+		return fmt.Sprintf("Windows Bluetooth radio %s (%s) is ON (Connectable).", info.Address, info.PresentedName), nil
 	}
-	// Escalate to PnP device disable/enable matching btserver WindowsBluetoothRadioProbe.cs
-	ps := `$d = Get-PnpDevice -Class Bluetooth | Where-Object { $_.InstanceId -notmatch '^(BTHENUM|BTHLEDEVICE|BTHLE|BTH\\|SWD\\BTH)' } | Select-Object -First 1; if (-not $d) { throw 'No physical Bluetooth radio PnP device found' }; Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false; Start-Sleep -Seconds 3; Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false; Write-Output $d.FriendlyName`
+
+	// Tier 2: Non-elevated WinRT Windows.Devices.Radios.Radio API (toggles Windows Quick Settings BT switch ON)
+	winrtPS := `
+$ProgressPreference = 'SilentlyContinue'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation` + "`1" + `' })[0]
+function Await($WinRtTask, $ResultType) {
+  $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+  $netTask = $asTask.Invoke($null, @($WinRtTask))
+  $netTask.Wait(-1) | Out-Null
+  $netTask.Result
+}
+[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null
+[Windows.Devices.Radios.RadioState,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null
+$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
+$bt = $radios | Where-Object { $_.Kind -eq 'Bluetooth' } | Select-Object -First 1
+if ($bt) {
+  $res = Await ($bt.SetStateAsync([Windows.Devices.Radios.RadioState]::On)) ([Windows.Devices.Radios.RadioAccessStatus])
+  Write-Output ("WinRT:" + $res)
+}
+`
+	wCtx, wCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer wCancel()
+	if out, err := exec.CommandContext(wCtx, "powershell", "-NoProfile", "-Command", winrtPS).CombinedOutput(); err == nil {
+		if strings.Contains(string(out), "WinRT:Allowed") {
+			time.Sleep(1500 * time.Millisecond)
+			if info, err := b.GetAdapterInfo(ctx); err == nil && info.PowerState == "on" {
+				return fmt.Sprintf("Woke Windows Bluetooth radio %s (%s) via WinRT Radio API.", info.Address, info.PresentedName), nil
+			}
+		}
+	}
+
+	// Tier 3: Escalate to PnP device disable/enable + disable USB selective suspend (matching btserver WindowsBluetoothRadioProbe.cs)
+	ps := `$ProgressPreference='SilentlyContinue'; $d = Get-PnpDevice -Class Bluetooth | Where-Object { $_.InstanceId -notmatch '^(BTHENUM|BTHLEDEVICE|BTHLE|BTH\\|SWD\\BTH)' } | Select-Object -First 1; if (-not $d) { throw 'No physical Bluetooth radio PnP device found' }; Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false; Start-Sleep -Seconds 2; Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false; Start-Sleep -Seconds 2; Write-Output $d.FriendlyName`
 	out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-Command", ps).CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("Windows PnP radio restart failed (%v): %s", err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("Windows Bluetooth auto-wake failed (WinRT + PnP): %s — try toggling Bluetooth ON in Windows Settings or running elevated", strings.TrimSpace(string(out)))
 	}
 	return fmt.Sprintf("Restarted Windows Bluetooth radio via PnP: %s", strings.TrimSpace(string(out))), nil
 }
@@ -313,7 +366,7 @@ func (b *windowsBackend) enumerateDevices(inquiry bool, durationSec int) ([]Devi
 
 	out := make([]DeviceInfo, 0)
 	for {
-		out = append(out, DeviceInfo{
+		di := DeviceInfo{
 			Address:       formatWinBTAddr(dev.address),
 			Name:          windows.UTF16ToString(dev.szName[:]),
 			ClassOfDevice: fmt.Sprintf("0x%06X", dev.ulClassOfDevice),
@@ -321,7 +374,9 @@ func (b *windowsBackend) enumerateDevices(inquiry bool, durationSec int) ([]Devi
 			Authenticated: dev.fAuthenticated != 0,
 			Connected:     dev.fConnected != 0,
 			Trusted:       dev.fAuthenticated != 0,
-		})
+		}
+		ClassifyDumbPhone(&di)
+		out = append(out, di)
 		ret, _, _ := procBluetoothFindNextDevice.Call(hFind, uintptr(unsafe.Pointer(&dev)))
 		if ret == 0 {
 			break

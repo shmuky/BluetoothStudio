@@ -361,6 +361,110 @@ func (s *Studio) NewHTTPHandler(uiFS fs.FS) http.Handler {
 		writeJSON(w, 200, map[string]bool{"running": false})
 	})
 
+	mux.HandleFunc("/api/prefs", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			s.mu.RLock()
+			p := s.prefs
+			s.mu.RUnlock()
+			writeJSON(w, 200, p)
+		case http.MethodPut, http.MethodPost:
+			var p StudioPrefs
+			if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			actor, source, intent := actorMeta(r)
+			updated, err := s.UpdatePrefs(p, actor, source, intent)
+			if err != nil {
+				writeErr(w, 403, err)
+				return
+			}
+			writeJSON(w, 200, updated)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+
+	mux.HandleFunc("/api/radio/wake", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		actor, source, intent := actorMeta(r)
+		woke, msg, err := s.EnsureRadioAwake(r.Context(), actor, source, intent, true)
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		info, _ := s.backend.GetAdapterInfo(r.Context())
+		writeJSON(w, 200, map[string]interface{}{"woke": woke, "message": msg, "adapter": info})
+	})
+
+	mux.HandleFunc("/api/radar/start", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			IntervalSec int `json:"interval_sec"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		actor, source, intent := actorMeta(r)
+		st, err := s.StartRadar(body.IntervalSec, actor, source, intent)
+		if err != nil {
+			writeErr(w, 403, err)
+			return
+		}
+		writeJSON(w, 200, st)
+	})
+
+	mux.HandleFunc("/api/radar/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		actor, source, intent := actorMeta(r)
+		st := s.StopRadar(actor, source, intent)
+		writeJSON(w, 200, st)
+	})
+
+	mux.HandleFunc("/api/radar/auto-find", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		actor, source, intent := actorMeta(r)
+		res, err := s.AutoFindPhone(r.Context(), actor, source, intent)
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, res)
+	})
+
+	mux.HandleFunc("/api/sweep/run", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			TargetMAC string `json:"target_mac"`
+			Suite     string `json:"suite"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		actor, source, intent := actorMeta(r)
+		rep, err := s.RunSweep(r.Context(), body.TargetMAC, body.Suite, actor, source, intent)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, rep)
+	})
+
 	mux.HandleFunc("/api/update/check", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, s.CheckUpdate(r.Context()))
 	})

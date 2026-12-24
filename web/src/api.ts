@@ -1,9 +1,13 @@
 import type {
   AdapterInfo,
+  AutoFindResult,
   DeviceInfo,
   ExperimentRecord,
+  RadarStatus,
   SendConfig,
   StateSnapshot,
+  StudioPrefs,
+  SweepReport,
   UpdateCheckResult,
 } from "./types";
 
@@ -40,6 +44,24 @@ export const api = {
     req<SendConfig>("/api/config", { method: "PUT", body: JSON.stringify(cfg) }),
   resetDefaults: () =>
     req<SendConfig>("/api/config/reset", { method: "POST" }),
+  updatePrefs: (prefs: StudioPrefs) =>
+    req<StudioPrefs>("/api/prefs", { method: "PUT", body: JSON.stringify(prefs) }),
+  wakeRadio: () =>
+    req<{ woke: boolean; message: string; adapter: AdapterInfo }>("/api/radio/wake", {
+      method: "POST",
+    }),
+  startRadar: (interval_sec = 12) =>
+    req<RadarStatus>("/api/radar/start", {
+      method: "POST",
+      body: JSON.stringify({ interval_sec }),
+    }),
+  stopRadar: () => req<RadarStatus>("/api/radar/stop", { method: "POST" }),
+  autoFindPhone: () => req<AutoFindResult>("/api/radar/auto-find", { method: "POST" }),
+  runSweep: (target_mac: string, suite: "chunk_matrix" | "filename_ladder" | "quirks_probe") =>
+    req<SweepReport>("/api/sweep/run", {
+      method: "POST",
+      body: JSON.stringify({ target_mac, suite }),
+    }),
   setAgentLock: (locked: boolean) =>
     req<{ agent_locked: boolean }>("/api/agent-lock", {
       method: "POST",

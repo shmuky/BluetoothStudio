@@ -44,6 +44,12 @@ func main() {
 		fmt.Println(string(b))
 	case "adapter":
 		runAdapterCLI(os.Args[2:])
+	case "radio":
+		runRadioCLI(os.Args[2:])
+	case "radar":
+		runRadarCLI(os.Args[2:])
+	case "sweep":
+		runSweepCLI(os.Args[2:])
 	case "scan":
 		runScanCLI(os.Args[2:])
 	case "paired":
@@ -178,6 +184,53 @@ func runAdapterCLI(args []string) {
 		fmt.Fprintf(os.Stderr, "Unknown adapter subcommand %q\n", sub)
 		os.Exit(1)
 	}
+}
+
+func runRadioCLI(args []string) {
+	fs := flag.NewFlagSet("radio", flag.ExitOnError)
+	actor := fs.String("actor", defaultActor(), "Actor name")
+	intent := fs.String("intent", "Wake Bluetooth radio", "Plain-language intent")
+	if len(args) > 0 && args[0] == "wake" {
+		_ = fs.Parse(args[1:])
+	} else {
+		_ = fs.Parse(args)
+	}
+	cliPost("/api/radio/wake", map[string]string{}, *actor, *intent)
+}
+
+func runRadarCLI(args []string) {
+	sub := "auto-find"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = args[0]
+		rest = args[1:]
+	}
+	fs := flag.NewFlagSet("radar "+sub, flag.ExitOnError)
+	interval := fs.Int("interval", 12, "Radar scan interval in seconds")
+	actor := fs.String("actor", defaultActor(), "Actor name")
+	intent := fs.String("intent", "Run Bluetooth Classic radar", "Plain-language intent")
+	_ = fs.Parse(rest)
+	switch sub {
+	case "start":
+		cliPost("/api/radar/start", map[string]int{"interval_sec": *interval}, *actor, *intent)
+	case "stop":
+		cliPost("/api/radar/stop", map[string]string{}, *actor, *intent)
+	case "auto-find":
+		cliPost("/api/radar/auto-find", map[string]string{}, *actor, *intent)
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown radar subcommand %q (use start|stop|auto-find)\n", sub)
+		os.Exit(1)
+	}
+}
+
+func runSweepCLI(args []string) {
+	fs := flag.NewFlagSet("sweep", flag.ExitOnError)
+	mac := fs.String("mac", "", "Target phone MAC address")
+	suite := fs.String("suite", "chunk_matrix", "Sweep suite: chunk_matrix|filename_ladder|quirks_probe")
+	actor := fs.String("actor", defaultActor(), "Actor name")
+	intent := fs.String("intent", "Run automated dumb-phone limit-finder sweep", "Plain-language intent")
+	_ = fs.Parse(args)
+	cliPost("/api/sweep/run", map[string]string{"target_mac": *mac, "suite": *suite}, *actor, *intent)
 }
 
 func runScanCLI(args []string) {

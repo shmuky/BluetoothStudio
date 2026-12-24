@@ -16,6 +16,9 @@ type AdapterInfo struct {
 	OS                   string `json:"os"`                    // "windows" | "linux" | "mock"
 	BackendName          string `json:"backend_name"`          // e.g. "Windows Win32 bthprops + Winsock2 AF_BTH" or "Ubuntu BlueZ D-Bus + Linux AF_BLUETOOTH"
 	Available            bool   `json:"available"`
+	HardwarePresent      bool   `json:"hardware_present"`      // true if physical BT dongle/chip exists even when radio is turned OFF
+	HardwareName         string `json:"hardware_name,omitempty"` // PnP / HCI hardware name (e.g. "Realtek Wireless Bluetooth Adapter")
+	WakeSupported        bool   `json:"wake_supported"`        // true if Bluetooth Studio can auto-wake the radio when OFF
 	PowerState           string `json:"power_state"`           // "on" | "off" | "not_found"
 	Address              string `json:"address"`               // AA:BB:CC:DD:EE:FF
 	PresentedName        string `json:"presented_name"`        // Name remote phone sees during pairing/inquiry
@@ -30,18 +33,48 @@ type AdapterInfo struct {
 
 // DeviceInfo represents a discovered or paired Bluetooth Classic device.
 type DeviceInfo struct {
-	Address       string   `json:"address"` // AA:BB:CC:DD:EE:FF
-	Name          string   `json:"name"`
-	ClassOfDevice string   `json:"class_of_device,omitempty"`
-	Paired        bool     `json:"paired"`
-	Authenticated bool     `json:"authenticated"`
-	Connected     bool     `json:"connected"`
-	Trusted       bool     `json:"trusted"`
-	RSSI          *int16   `json:"rssi,omitempty"`
-	SupportsOPP   *bool    `json:"supports_opp,omitempty"`
-	OPPChannel    int      `json:"opp_channel,omitempty"`
-	LastSeen      string   `json:"last_seen,omitempty"`
-	UUIDs         []string `json:"uuids,omitempty"`
+	Address           string   `json:"address"` // AA:BB:CC:DD:EE:FF
+	Name              string   `json:"name"`
+	ClassOfDevice     string   `json:"class_of_device,omitempty"`
+	Paired            bool     `json:"paired"`
+	Authenticated     bool     `json:"authenticated"`
+	Connected         bool     `json:"connected"`
+	Trusted           bool     `json:"trusted"`
+	RSSI              *int16   `json:"rssi,omitempty"`
+	SupportsOPP       *bool    `json:"supports_opp,omitempty"`
+	OPPChannel        int      `json:"opp_channel,omitempty"`
+	LastSeen          string   `json:"last_seen,omitempty"`
+	UUIDs             []string `json:"uuids,omitempty"`
+	IsLikelyDumbPhone bool     `json:"is_likely_dumb_phone"`
+	DumbPhoneReason   string   `json:"dumb_phone_reason,omitempty"`
+}
+
+// ClassifyDumbPhone tags devices likely to be Nokia / feature / dumb phones based on name, CoD, and OPP support.
+func ClassifyDumbPhone(d *DeviceInfo) {
+	nameLower := strings.ToLower(strings.TrimSpace(d.Name))
+	reasons := make([]string, 0, 3)
+
+	for _, kw := range []string{"nokia", "225", "3210", "105", "110", "215", "235", "s30+", "feature", "kosher", "qin", "cat b", "sonim"} {
+		if strings.Contains(nameLower, kw) {
+			reasons = append(reasons, "name matches "+kw)
+			break
+		}
+	}
+	// Major Device Class 0x0200 = Phone (e.g. 0x5A020C Smartphone / 0x5A0204 Cellular)
+	codUpper := strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(d.ClassOfDevice), "0X"))
+	if len(codUpper) >= 4 {
+		// bits 8..12 = Major Device Class; 02xx in hex means Phone
+		if strings.HasSuffix(codUpper[:len(codUpper)-2], "02") {
+			reasons = append(reasons, "Phone CoD ("+d.ClassOfDevice+")")
+		}
+	}
+	if d.SupportsOPP != nil && *d.SupportsOPP {
+		reasons = append(reasons, "OPP 0x1105 confirmed")
+	}
+	if len(reasons) > 0 {
+		d.IsLikelyDumbPhone = true
+		d.DumbPhoneReason = strings.Join(reasons, " · ")
+	}
 }
 
 // PairOptions configures a Bluetooth Classic pairing attempt.

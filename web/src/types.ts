@@ -2,6 +2,9 @@ export interface AdapterInfo {
   os: string;
   backend_name: string;
   available: boolean;
+  hardware_present: boolean;
+  hardware_name?: string;
+  wake_supported: boolean;
   power_state: "on" | "off" | "not_found";
   address: string;
   presented_name: string;
@@ -27,6 +30,8 @@ export interface DeviceInfo {
   opp_channel?: number;
   last_seen?: string;
   uuids?: string[];
+  is_likely_dumb_phone: boolean;
+  dumb_phone_reason?: string;
 }
 
 export type SendMethod =
@@ -63,6 +68,70 @@ export interface SendConfig {
   send_disconnect: boolean;
   multi_file_count?: number;
   rfcomm_channel?: number;
+}
+
+export interface StudioPrefs {
+  auto_wake_bluetooth: boolean;
+  radio_watchdog: boolean;
+  radar_interval_sec: number;
+}
+
+export interface RadarStatus {
+  running: boolean;
+  interval_sec: number;
+  last_scan_at?: string;
+  found_count: number;
+  dumb_phones: number;
+  message?: string;
+}
+
+export interface PhoneProfile {
+  mac: string;
+  name: string;
+  updated_at: string;
+  supports_opp: boolean;
+  opp_channel?: number;
+  negotiated_max_packet?: number;
+  best_chunk_size?: number;
+  best_delay_ms?: number;
+  peak_throughput_kbps?: number;
+  max_filename_chars?: number;
+  notes?: string;
+}
+
+export interface SweepStepResult {
+  step: number;
+  name: string;
+  success: boolean;
+  error?: string;
+  duration_ms: number;
+  throughput_kbps: number;
+  negotiated_max_packet: number;
+  chunk_size: number;
+  delay_ms: number;
+  file_name_sent: string;
+}
+
+export interface SweepReport {
+  id: string;
+  suite: string;
+  target_mac: string;
+  started_at: string;
+  completed_at?: string;
+  total_steps: number;
+  passed_steps: number;
+  peak_throughput_kbps: number;
+  best_chunk_size?: number;
+  best_delay_ms?: number;
+  max_filename_chars?: number;
+  steps: SweepStepResult[];
+}
+
+export interface AutoFindResult {
+  woke_radio: boolean;
+  wake_message?: string;
+  devices: DeviceInfo[];
+  recommended?: DeviceInfo;
 }
 
 export interface PacketTrace {
@@ -191,12 +260,16 @@ export interface StateSnapshot {
   discovered_devices: DeviceInfo[];
   config: SendConfig;
   btserver_defaults: SendConfig;
+  prefs: StudioPrefs;
+  radar: RadarStatus;
   agent_locked: boolean;
   active_transfer: ActiveTransferStatus;
   receiver_running: boolean;
   auto_pair: AutoPairStatus;
   recent_activity: ActivityEntry[];
   experiments: ExperimentRecord[];
+  sweeps: SweepReport[];
+  profiles: PhoneProfile[];
   inbound_files: InboundFile[];
   knowledge_base: CapabilityItem[];
 }

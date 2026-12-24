@@ -72,6 +72,7 @@ func (b *linuxBackend) GetAdapterInfo(ctx context.Context) (AdapterInfo, error) 
 		OS:            "linux",
 		BackendName:   "Ubuntu BlueZ D-Bus + Linux AF_BLUETOOTH RFCOMM",
 		CanRenameLive: true,
+		WakeSupported: true,
 		RenameNote:    "Ubuntu/BlueZ supports changing the presented computer name live via Adapter1.Alias (no reboot required).",
 		PowerState:    "not_found",
 	}
@@ -84,8 +85,10 @@ func (b *linuxBackend) GetAdapterInfo(ctx context.Context) (AdapterInfo, error) 
 		return info, err
 	}
 	info.Available = true
+	info.HardwarePresent = true
 	info.Address = variantStr(props["Address"])
 	info.SystemName = variantStr(props["Name"])
+	info.HardwareName = info.SystemName
 	info.PresentedName = variantStr(props["Alias"])
 	if info.PresentedName == "" {
 		info.PresentedName = info.SystemName
@@ -247,7 +250,7 @@ func (b *linuxBackend) listDevices(conn *dbus.Conn, pairedOnly bool) ([]DeviceIn
 		if cls != 0 {
 			clsStr = fmt.Sprintf("0x%06X", cls)
 		}
-		out = append(out, DeviceInfo{
+		di := DeviceInfo{
 			Address:       strings.ToUpper(addr),
 			Name:          name,
 			ClassOfDevice: clsStr,
@@ -258,7 +261,9 @@ func (b *linuxBackend) listDevices(conn *dbus.Conn, pairedOnly bool) ([]DeviceIn
 			RSSI:          rssiPtr,
 			SupportsOPP:   supportsOPP,
 			UUIDs:         uuids,
-		})
+		}
+		ClassifyDumbPhone(&di)
+		out = append(out, di)
 	}
 	return out, nil
 }
