@@ -13,12 +13,14 @@ import {
   ChevronDown,
   ChevronUp,
   Smartphone,
+  Bookmark,
 } from "lucide-react";
 import { api } from "../api";
 import type {
   ActiveTransferStatus,
   DeviceInfo,
   ExperimentRecord,
+  ExtensionMode,
   InboundFile,
   NameEncoding,
   PacketTrace,
@@ -40,6 +42,7 @@ interface Props {
   receiverRunning: boolean;
   inboundFiles: InboundFile[];
   onError: (msg: string) => void;
+  onNotice?: (msg: string) => void;
 }
 
 const SYNTH_PRESETS = [
@@ -64,6 +67,7 @@ export const TransferLab: React.FC<Props> = ({
   receiverRunning,
   inboundFiles,
   onError,
+  onNotice,
 }) => {
   const [sourceMode, setSourceMode] = useState<"preset" | "file">("preset");
   const [preset, setPreset] = useState("nokia_jpg");
@@ -72,7 +76,9 @@ export const TransferLab: React.FC<Props> = ({
   const [sending, setSending] = useState(false);
   const [editValues, setEditValues] = useState(false);
   const [randomName, setRandomName] = useState(false);
-  const [randomPreview, setRandomPreview] = useState("");
+  const [extensionMode, setExtensionMode] = useState<ExtensionMode>("omit");
+  const [customExt, setCustomExt] = useState("");
+  const [randomStemPreview, setRandomStemPreview] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const baseSubmissionName =
@@ -86,22 +92,31 @@ export const TransferLab: React.FC<Props> = ({
       ? "Hello Nokia"
       : preset + ".bin";
 
-  const makeRandomAlnumName = (baseName: string) => {
+  const makeRandomStem = (len = 8) => {
     const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
     let token = "";
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < len; i++) {
       token += chars[Math.floor(Math.random() * chars.length)];
     }
-    const dot = baseName.lastIndexOf(".");
-    const ext =
-      dot > 0 && dot < baseName.length - 1
-        ? baseName.slice(dot).replace(/[^a-zA-Z0-9.]/g, "")
-        : "";
-    return ext ? `${token}${ext}` : token;
+    return token;
+  };
+
+  const resolvePreviewExt = () => {
+    if (extensionMode === "omit") return "";
+    if (extensionMode === "custom") {
+      const cleaned = customExt.trim().replace(/^\.+/, "").replace(/[^a-zA-Z0-9]/g, "");
+      return cleaned ? `.${cleaned}` : "";
+    }
+    const dot = baseSubmissionName.lastIndexOf(".");
+    if (dot > 0 && dot < baseSubmissionName.length - 1) {
+      const cleaned = baseSubmissionName.slice(dot + 1).replace(/[^a-zA-Z0-9]/g, "");
+      return cleaned ? `.${cleaned}` : "";
+    }
+    return "";
   };
 
   const effectiveName = randomName
-    ? randomPreview || makeRandomAlnumName(baseSubmissionName)
+    ? `${randomStemPreview || "a1b2c3d4"}${resolvePreviewExt()}`
     : config.name_override?.trim() || baseSubmissionName;
 
   const effectiveSize =
@@ -131,9 +146,6 @@ export const TransferLab: React.FC<Props> = ({
       const b64 = typeof reader.result === "string" ? reader.result : "";
       setPickedFile({ name: f.name, size: f.size, b64 });
       setSourceMode("file");
-      if (randomName) {
-        setRandomPreview(makeRandomAlnumName(f.name));
-      }
     };
     reader.readAsDataURL(f);
   };
@@ -147,6 +159,30 @@ export const TransferLab: React.FC<Props> = ({
     }
   };
 
+  const handleSaveAsPreset = async () => {
+    const defaultLabel = `${sourceMode === "file" && pickedFile ? pickedFile.name : preset} (${config.chunk_size}B/${config.inter_chunk_delay_ms}ms)`;
+    const name = window.prompt(he ? "שם לתבנית השליחה:" : "Name for saved send configuration:", defaultLabel);
+    if (!name || !name.trim()) return;
+    try {
+      await api.saveSendConfig({
+        name: name.trim(),
+        target_mac: targetMAC.trim(),
+        synthetic_preset: sourceMode === "preset" ? preset : "",
+        synthetic_bytes: sourceMode === "preset" && preset === "custom_bytes" ? customBytes : 0,
+        file_name: sourceMode === "file" && pickedFile ? pickedFile.name : "",
+        content_base64: sourceMode === "file" && pickedFile ? pickedFile.b64 : "",
+        random_name: randomName,
+        random_name_len: 8,
+        extension_mode: extensionMode,
+        custom_extension: customExt,
+        config,
+      });
+      onNotice?.(he ? `נשמרה תבנית "${name.trim()}"` : `Saved configuration "${name.trim()}"`);
+    } catch (e: unknown) {
+      onError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const handleSend = async () => {
     if (!targetMAC.trim()) {
       onError(he ? "בחר טלפון יעד תחילה." : "Select a target phone MAC first.");
@@ -154,15 +190,13 @@ export const TransferLab: React.FC<Props> = ({
     }
     setSending(true);
     try {
-      let sendConfig = config;
-      if (randomName) {
-        const chosen = makeRandomAlnumName(baseSubmissionName);
-        setRandomPreview(chosen);
-        sendConfig = { ...config, name_override: chosen };
-      }
       const payload: Record<string, unknown> = {
         target_mac: targetMAC.trim(),
-        config: sendConfig,
+        config,
+        random_name: randomName,
+        random_name_len: 8,
+        extension_mode: extensionMode,
+        custom_extension: customExt,
         intent: "Manual OBEX push",
       };
       if (sourceMode === "file" && pickedFile) {
@@ -173,6 +207,9 @@ export const TransferLab: React.FC<Props> = ({
         if (preset === "custom_bytes") payload.synthetic_bytes = customBytes;
       }
       await api.sendFile(payload);
+      if (randomName) {
+        setRandomStemPreview(makeRandomStem(8));
+      }
     } catch (e: unknown) {
       onError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -225,20 +262,8 @@ export const TransferLab: React.FC<Props> = ({
                 if (e.target.value === "__file__") {
                   fileInputRef.current?.click();
                 } else {
-                  const nextPreset = e.target.value;
                   setSourceMode("preset");
-                  setPreset(nextPreset);
-                  if (randomName) {
-                    const nextBase =
-                      nextPreset === "nokia_jpg"
-                        ? "nokia_240x320.jpg"
-                        : nextPreset === "text_1kb"
-                        ? "test_1kb.txt"
-                        : nextPreset === "prompt_0b"
-                        ? "Hello Nokia"
-                        : nextPreset + ".bin";
-                    setRandomPreview(makeRandomAlnumName(nextBase));
-                  }
+                  setPreset(e.target.value);
                 }
               }}
               className="studio-input flex-1 px-2.5 py-2 text-xs"
@@ -260,7 +285,7 @@ export const TransferLab: React.FC<Props> = ({
             <input ref={fileInputRef} type="file" className="hidden" onChange={handleFilePick} />
           </div>
 
-          {/* Filename Override + Random Alphanumeric Name Checkbox */}
+          {/* Filename Override + Random Name Checkbox */}
           <div className="lg:col-span-4 flex items-center gap-2">
             <input
               value={randomName ? effectiveName : config.name_override ?? ""}
@@ -272,8 +297,8 @@ export const TransferLab: React.FC<Props> = ({
             <label
               title={
                 he
-                  ? "יוצר שם אקראי מאותיות ומספרים (a-z, 0-9) עם סיומת מתאימה בכל שליחה"
-                  : "Generates a random alphanumeric name (a-z, 0-9) with matching extension on each push"
+                  ? "יוצר שם אקראי ייחודי (אותיות ומספרים בלבד) בכל שליחה; הסיומת נשלטת בנפרד"
+                  : "Generates a unique random alphanumeric name (a-z, 0-9) on every push; extension is controlled separately"
               }
               className="inline-flex items-center gap-1.5 text-xs text-[var(--text-2)] whitespace-nowrap cursor-pointer select-none px-2 py-2 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--accent)]"
             >
@@ -283,8 +308,8 @@ export const TransferLab: React.FC<Props> = ({
                 onChange={(e) => {
                   const checked = e.target.checked;
                   setRandomName(checked);
-                  if (checked) {
-                    setRandomPreview(makeRandomAlnumName(baseSubmissionName));
+                  if (checked && !randomStemPreview) {
+                    setRandomStemPreview(makeRandomStem(8));
                   }
                 }}
                 className="accent-[var(--accent)]"
@@ -314,6 +339,35 @@ export const TransferLab: React.FC<Props> = ({
             )}
           </div>
         </div>
+
+        {/* Independent Extension Control when Random Name is enabled */}
+        {randomName && (
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <span className="text-[var(--text-3)]">
+              {he ? "סיומת עבור שם אקראי (נפרדת מהשם):" : "Extension for random name (independent):"}
+            </span>
+            <select
+              value={extensionMode}
+              onChange={(e) => setExtensionMode(e.target.value as ExtensionMode)}
+              className="studio-input px-2.5 py-1 text-xs"
+            >
+              <option value="omit">{he ? "ללא סיומת (שם בלבד)" : "Omit extension (name only)"}</option>
+              <option value="auto">{he ? "אוטומטי מהקובץ/תבנית" : "Match file / preset"}</option>
+              <option value="custom">{he ? "סיומת מותאמת..." : "Custom extension..."}</option>
+            </select>
+            {extensionMode === "custom" && (
+              <input
+                value={customExt}
+                onChange={(e) => setCustomExt(e.target.value)}
+                placeholder=".mp4 / .jpg / .txt"
+                className="studio-input w-28 px-2.5 py-1 text-xs font-mono"
+              />
+            )}
+            <span className="text-[11px] font-mono text-[var(--accent)]">
+              {he ? "דוגמה:" : "Next:"} {effectiveName}
+            </span>
+          </div>
+        )}
 
         {sourceMode === "preset" && preset === "custom_bytes" && (
           <div className="flex items-center gap-2 text-xs">
@@ -356,6 +410,12 @@ export const TransferLab: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              onClick={handleSaveAsPreset}
+              className="px-2.5 py-1 rounded-lg bg-[var(--surface-2)] hover:bg-[var(--surface-3)] text-[11px] text-[var(--text-2)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Bookmark className="w-3 h-3 text-[var(--accent)]" /> {he ? "שמור תבנית" : "Save Config"}
+            </button>
             <button
               onClick={handleResetDefaults}
               className="px-2.5 py-1 rounded-lg bg-[var(--surface-2)] hover:bg-[var(--surface-3)] text-[11px] text-[var(--text-2)] inline-flex items-center gap-1 cursor-pointer"

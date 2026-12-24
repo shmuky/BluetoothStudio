@@ -135,6 +135,46 @@ export const api = {
   abortTransfer: () => req<{ aborted: boolean }>("/api/transfer/abort", { method: "POST" }),
   startReceiver: () => req<{ running: boolean }>("/api/receiver/start", { method: "POST" }),
   stopReceiver: () => req<{ running: boolean }>("/api/receiver/stop", { method: "POST" }),
+  saveSendConfig: (cfg: Record<string, unknown>) =>
+    req<import("./types").SavedSendConfig>("/api/saved-configs", {
+      method: "POST",
+      body: JSON.stringify(cfg),
+    }),
+  deleteSendConfig: (id: string) =>
+    req<{ deleted: boolean }>("/api/saved-configs/delete", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    }),
+  runSavedConfig: (id: string, target_mac?: string) =>
+    req<ExperimentRecord>("/api/saved-configs/run", {
+      method: "POST",
+      body: JSON.stringify({ id, target_mac }),
+    }),
+  saveSchedule: (job: Record<string, unknown>) =>
+    req<import("./types").ScheduleJob>("/api/schedules", {
+      method: "POST",
+      body: JSON.stringify(job),
+    }),
+  deleteSchedule: (id: string) =>
+    req<{ deleted: boolean }>("/api/schedules/delete", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    }),
+  startSchedule: (id: string) =>
+    req<import("./types").ScheduleJob>("/api/schedules/start", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    }),
+  stopSchedule: (id: string) =>
+    req<import("./types").ScheduleJob>("/api/schedules/stop", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    }),
+  runScheduleNow: (id: string) =>
+    req<import("./types").ScheduleJob>("/api/schedules/run", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    }),
   checkUpdate: () => req<UpdateCheckResult>("/api/update/check"),
   applyUpdate: () => req<UpdateCheckResult>("/api/update/apply", { method: "POST" }),
   agentGuide: async () => {

@@ -2,6 +2,7 @@ package studio
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -81,9 +82,79 @@ func TestStatusNeverSerializesNullArrays(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	for _, field := range []string{"paired_devices", "discovered_devices", "recent_activity", "experiments", "inbound_files", "knowledge_base"} {
+	for _, field := range []string{"paired_devices", "discovered_devices", "recent_activity", "experiments", "sweeps", "profiles", "saved_configs", "schedules", "inbound_files", "knowledge_base"} {
 		if raw[field] == nil {
 			t.Fatalf("field %q serialized as null instead of []", field)
 		}
 	}
 }
+
+func TestSavedConfigsUniqueRandomNameAndBatchSchedule(t *testing.T) {
+	st := New(bluetooth.NewMockBackend(), t.TempDir())
+
+	// 1. Unique random names with omit / custom / auto extension modes
+	seen := map[string]bool{}
+	for i := 0; i < 20; i++ {
+		n := st.GenerateUniqueRandomName(8, "omit", "", "video.mp4")
+		if len(n) != 8 || seen[n] {
+			t.Fatalf("expected unique 8-char alphanumeric name without extension, got %q", n)
+		}
+		seen[n] = true
+	}
+	withCustom := st.GenerateUniqueRandomName(8, "custom", "mp4", "ignored.bin")
+	if len(withCustom) != 12 || withCustom[8:] != ".mp4" {
+		t.Fatalf("expected custom .mp4 extension, got %q", withCustom)
+	}
+	withAuto := st.GenerateUniqueRandomName(8, "auto", "", "clip.jpg")
+	if len(withAuto) != 12 || withAuto[8:] != ".jpg" {
+		t.Fatalf("expected auto .jpg extension, got %q", withAuto)
+	}
+
+	// 2. Save a fully customized send config with RandomName=true and ExtensionMode="omit"
+	cfg := obex.DefaultSendConfig()
+	cfg.PreSendDelayMs = 0
+	cfg.InterChunkDelayMs = 0
+	sc, err := st.UpsertSavedConfig(SavedSendConfig{
+		Name:            "Fast Random Text",
+		TargetMAC:       "00:1A:7D:32:10:4F",
+		SyntheticPreset: "text_1kb",
+		RandomName:      true,
+		RandomNameLen:   8,
+		ExtensionMode:   "omit",
+		Config:          cfg,
+	}, "user", "ui", "test save")
+	if err != nil {
+		t.Fatalf("UpsertSavedConfig failed: %v", err)
+	}
+
+	// 3. Create a schedule batch that sends this config 2 times
+	job, err := st.UpsertSchedule(ScheduleJob{
+		Name:                "Test Batch",
+		TargetMAC:           "00:1A:7D:32:10:4F",
+		Items:               []ScheduleBatchItem{{SavedConfigID: sc.ID, Count: 2}},
+		IntervalSeconds:     60,
+		DelayBetweenItemsMs: 0,
+	}, "user", "ui", "test schedule")
+	if err != nil {
+		t.Fatalf("UpsertSchedule failed: %v", err)
+	}
+
+	// 4. Execute batch immediately and verify 2 unique random filenames were sent (no extension)
+	ran, err := st.RunScheduleNow(context.Background(), job.ID, "user", "ui", "run batch")
+	if err != nil {
+		t.Fatalf("RunScheduleNow failed: %v", err)
+	}
+	if ran.TotalSent != 2 || ran.TotalFailed != 0 || ran.RunsCompleted != 1 {
+		t.Fatalf("unexpected schedule counters: %+v", ran)
+	}
+	snap := st.Snapshot(context.Background())
+	if len(snap.Experiments) < 2 {
+		t.Fatalf("expected >=2 experiments, got %d", len(snap.Experiments))
+	}
+	n1 := snap.Experiments[0].Report.FileNameSent
+	n2 := snap.Experiments[1].Report.FileNameSent
+	if n1 == n2 || len(n1) != 8 || len(n2) != 8 {
+		t.Fatalf("expected 2 distinct 8-char extensionless random names, got %q and %q", n1, n2)
+	}
+}
+

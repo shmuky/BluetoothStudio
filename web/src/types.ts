@@ -272,6 +272,54 @@ export interface UpdateCheckResult {
   error?: string;
 }
 
+export type ExtensionMode = "omit" | "auto" | "custom";
+
+export interface SavedSendConfig {
+  id: string;
+  name: string;
+  description?: string;
+  target_mac?: string;
+  synthetic_preset?: string;
+  synthetic_bytes?: number;
+  file_path?: string;
+  file_name?: string;
+  content_base64?: string;
+  random_name: boolean;
+  random_name_len?: number;
+  extension_mode?: ExtensionMode;
+  custom_extension?: string;
+  config: SendConfig;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ScheduleBatchItem {
+  saved_config_id: string;
+  count: number;
+}
+
+export interface ScheduleJob {
+  id: string;
+  name: string;
+  target_mac?: string;
+  items: ScheduleBatchItem[];
+  interval_seconds: number;
+  delay_between_items_ms: number;
+  max_runs: number;
+  stop_on_error: boolean;
+  enabled: boolean;
+  running: boolean;
+  runs_completed: number;
+  total_sent: number;
+  total_failed: number;
+  last_run_at?: string;
+  next_run_at?: string;
+  last_status?: string;
+  last_error?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface StateSnapshot {
   version: string;
   adapter: AdapterInfo;
@@ -289,6 +337,8 @@ export interface StateSnapshot {
   experiments: ExperimentRecord[];
   sweeps: SweepReport[];
   profiles: PhoneProfile[];
+  saved_configs: SavedSendConfig[];
+  schedules: ScheduleJob[];
   inbound_files: InboundFile[];
   knowledge_base: CapabilityItem[];
 }

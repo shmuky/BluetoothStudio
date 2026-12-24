@@ -91,6 +91,8 @@ type StateSnapshot struct {
 	Experiments      []ExperimentRecord         `json:"experiments"`
 	Sweeps           []SweepReport              `json:"sweeps"`
 	Profiles         []PhoneProfile             `json:"profiles"`
+	SavedConfigs     []SavedSendConfig          `json:"saved_configs"`
+	Schedules        []ScheduleJob              `json:"schedules"`
 	InboundFiles     []obex.InboundFile         `json:"inbound_files"`
 	KnowledgeBase    []bluetooth.CapabilityItem `json:"knowledge_base"`
 }
@@ -112,6 +114,10 @@ type Studio struct {
 	experiments     []ExperimentRecord
 	sweeps          []SweepReport
 	profiles        map[string]PhoneProfile
+	savedConfigs    []SavedSendConfig
+	schedules       []ScheduleJob
+	schedCancels    map[string]context.CancelFunc
+	usedRandomNames map[string]struct{}
 	inbound         []obex.InboundFile
 	activeTransfer  ActiveTransferStatus
 	transferCancel  context.CancelFunc
@@ -132,18 +138,22 @@ func New(backend bluetooth.Backend, dataDir string) *Studio {
 	_ = os.MkdirAll(filepath.Join(dataDir, "inbound"), 0o755)
 
 	s := &Studio{
-		backend:     backend,
-		updater:     updater.New(),
-		dataDir:     dataDir,
-		config:      obex.DefaultSendConfig(),
-		prefs:       defaultStudioPrefs(),
-		discovered:  []bluetooth.DeviceInfo{},
-		activity:    []ActivityEntry{},
-		experiments: []ExperimentRecord{},
-		sweeps:      []SweepReport{},
-		profiles:    map[string]PhoneProfile{},
-		inbound:     []obex.InboundFile{},
-		subs:        map[chan Event]struct{}{},
+		backend:         backend,
+		updater:         updater.New(),
+		dataDir:         dataDir,
+		config:          obex.DefaultSendConfig(),
+		prefs:           defaultStudioPrefs(),
+		discovered:      []bluetooth.DeviceInfo{},
+		activity:        []ActivityEntry{},
+		experiments:     []ExperimentRecord{},
+		sweeps:          []SweepReport{},
+		profiles:        map[string]PhoneProfile{},
+		savedConfigs:    []SavedSendConfig{},
+		schedules:       []ScheduleJob{},
+		schedCancels:    map[string]context.CancelFunc{},
+		usedRandomNames: map[string]struct{}{},
+		inbound:         []obex.InboundFile{},
+		subs:            map[chan Event]struct{}{},
 	}
 	s.loadPersisted()
 	if s.prefs.RadioWatchdog {
@@ -175,6 +185,22 @@ func (s *Studio) loadPersisted() {
 		var profs map[string]PhoneProfile
 		if json.Unmarshal(raw, &profs) == nil && profs != nil {
 			s.profiles = profs
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(s.dataDir, "saved_configs.json")); err == nil {
+		var scs []SavedSendConfig
+		if json.Unmarshal(raw, &scs) == nil {
+			s.savedConfigs = scs
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(s.dataDir, "schedules.json")); err == nil {
+		var jobs []ScheduleJob
+		if json.Unmarshal(raw, &jobs) == nil {
+			for i := range jobs {
+				jobs[i].Running = false // schedules start stopped after process restart
+				jobs[i].NextRunAt = ""
+			}
+			s.schedules = jobs
 		}
 	}
 }
@@ -308,6 +334,8 @@ func (s *Studio) Snapshot(ctx context.Context) StateSnapshot {
 		Experiments:      nonNilCopy(s.experiments),
 		Sweeps:           nonNilCopy(s.sweeps),
 		Profiles:         s.listProfilesLocked(),
+		SavedConfigs:     nonNilCopy(s.savedConfigs),
+		Schedules:        nonNilCopy(s.schedules),
 		InboundFiles:     nonNilCopy(s.inbound),
 		KnowledgeBase:    bluetooth.DumbPhoneKnowledgeBase(),
 	}
@@ -602,6 +630,10 @@ type SendRequest struct {
 	ContentText     string           `json:"content_text,omitempty"`
 	SyntheticPreset string           `json:"synthetic_preset,omitempty"` // "prompt_0b" | "text_1kb" | "nokia_jpg" | "bin_100kb" | "bin_1mb" | "bin_5mb" | "custom_bytes"
 	SyntheticBytes  int              `json:"synthetic_bytes,omitempty"`
+	RandomName      bool             `json:"random_name,omitempty"`
+	RandomNameLen   int              `json:"random_name_len,omitempty"`
+	ExtensionMode   string           `json:"extension_mode,omitempty"` // "omit" | "auto" | "custom"
+	CustomExtension string           `json:"custom_extension,omitempty"`
 	Config          *obex.SendConfig `json:"config,omitempty"`
 	Label           string           `json:"label,omitempty"`
 	Actor           string           `json:"actor,omitempty"`
@@ -639,7 +671,10 @@ func (s *Studio) RunSend(ctx context.Context, req SendRequest) (ExperimentRecord
 	if err != nil {
 		return ExperimentRecord{}, err
 	}
-	if cfg.NameOverride != "" {
+	if req.RandomName {
+		cfg.NameOverride = s.GenerateUniqueRandomName(req.RandomNameLen, req.ExtensionMode, req.CustomExtension, fileName)
+		fileName = cfg.NameOverride
+	} else if cfg.NameOverride != "" {
 		fileName = cfg.NameOverride
 	}
 

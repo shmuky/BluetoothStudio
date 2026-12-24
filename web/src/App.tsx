@@ -20,11 +20,13 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Smartphone,
+  Bookmark,
 } from "lucide-react";
 import { api } from "./api";
 import { TransferLab } from "./components/TransferLab";
 import { PairingPanel } from "./components/PairingPanel";
 import { LimitFinderView } from "./components/LimitFinderView";
+import { SavedAndSchedulerView } from "./components/SavedAndSchedulerView";
 import {
   AgentActivityView,
   ExperimentHistoryView,
@@ -34,13 +36,14 @@ import type {
   ActivityEntry,
   ExperimentRecord,
   PacketTrace,
+  SavedSendConfig,
   SendConfig,
   StateSnapshot,
   SweepReport,
   UpdateCheckResult,
 } from "./types";
 
-type Tab = "lab" | "pairing" | "sweeps" | "history" | "limits" | "agent";
+type Tab = "lab" | "saved" | "pairing" | "sweeps" | "history" | "limits" | "agent";
 
 export default function App() {
   const [state, setState] = useState<StateSnapshot | null>(null);
@@ -77,6 +80,8 @@ export default function App() {
         experiments: raw.experiments ?? [],
         sweeps: raw.sweeps ?? [],
         profiles: raw.profiles ?? [],
+        saved_configs: raw.saved_configs ?? [],
+        schedules: raw.schedules ?? [],
         inbound_files: raw.inbound_files ?? [],
         knowledge_base: raw.knowledge_base ?? [],
         prefs: raw.prefs ?? { auto_wake_bluetooth: true, radio_watchdog: false, radar_interval_sec: 12 },
@@ -100,6 +105,14 @@ export default function App() {
     es.addEventListener("config", (e) => {
       const ev = JSON.parse((e as MessageEvent).data);
       setState((prev) => (prev ? { ...prev, config: ev.payload } : prev));
+    });
+    es.addEventListener("saved_configs", (e) => {
+      const ev = JSON.parse((e as MessageEvent).data);
+      setState((prev) => (prev ? { ...prev, saved_configs: ev.payload ?? [] } : prev));
+    });
+    es.addEventListener("schedules", (e) => {
+      const ev = JSON.parse((e as MessageEvent).data);
+      setState((prev) => (prev ? { ...prev, schedules: ev.payload ?? [] } : prev));
     });
     es.addEventListener("prefs", (e) => {
       const ev = JSON.parse((e as MessageEvent).data);
@@ -248,8 +261,11 @@ export default function App() {
   const latestAgentActivity = state.recent_activity.find((a) => a.actor !== "user");
   const radioOn = state.adapter.power_state === "on";
 
+  const anyScheduleRunning = state.schedules.some((j) => j.running);
+
   const navItems: Array<{ id: Tab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: string | number; pulse?: boolean }> = [
     { id: "lab", label: he ? "מעבדת העברה" : "Transfer Lab", icon: FlaskConical, pulse: state.active_transfer.active },
+    { id: "saved", label: he ? "תבניות ותזמון" : "Saved & Scheduler", icon: Bookmark, badge: state.saved_configs.length || undefined, pulse: anyScheduleRunning },
     { id: "pairing", label: he ? "רדאר וצימוד" : "Radar & Pairing", icon: Radar, badge: allDevices.length || undefined, pulse: state.radar.running },
     { id: "sweeps", label: he ? "מאתר גבולות" : "Limit-Finder", icon: Gauge, badge: state.profiles.length || undefined },
     { id: "history", label: he ? "היסטוריית ניסויים" : "Experiments", icon: History, badge: state.experiments.length || undefined },
@@ -487,6 +503,25 @@ export default function App() {
               receiverRunning={state.receiver_running}
               inboundFiles={state.inbound_files}
               onError={setErrorMsg}
+              onNotice={setNoticeMsg}
+            />
+          )}
+          {tab === "saved" && (
+            <SavedAndSchedulerView
+              he={he}
+              devices={allDevices}
+              targetMAC={targetMAC}
+              btServerDefaults={state.btserver_defaults}
+              savedConfigs={state.saved_configs}
+              schedules={state.schedules}
+              onLoadIntoLab={(sc: SavedSendConfig) => {
+                handleConfigChange(sc.config);
+                if (sc.target_mac) setTargetMAC(sc.target_mac);
+                setTab("lab");
+                setNoticeMsg(`Loaded "${sc.name}" into Transfer Lab`);
+              }}
+              onError={setErrorMsg}
+              onNotice={setNoticeMsg}
             />
           )}
           {tab === "pairing" && (

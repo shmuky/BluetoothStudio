@@ -483,6 +483,175 @@ func (s *Studio) NewHTTPHandler(uiFS fs.FS) http.Handler {
 		writeJSON(w, 200, res)
 	})
 
+	mux.HandleFunc("/api/saved-configs", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, 200, s.ListSavedConfigs())
+		case http.MethodPost, http.MethodPut:
+			var sc SavedSendConfig
+			if err := json.NewDecoder(r.Body).Decode(&sc); err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			actor, source, intent := actorMeta(r)
+			saved, err := s.UpsertSavedConfig(sc, actor, source, intent)
+			if err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			writeJSON(w, 200, saved)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+
+	mux.HandleFunc("/api/saved-configs/delete", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		actor, source, intent := actorMeta(r)
+		if err := s.DeleteSavedConfig(body.ID, actor, source, intent); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"deleted": true})
+	})
+
+	mux.HandleFunc("/api/saved-configs/run", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			ID        string `json:"id"`
+			TargetMAC string `json:"target_mac"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		actor, source, intent := actorMeta(r)
+		exp, err := s.RunSavedConfig(r.Context(), body.ID, body.TargetMAC, actor, source, intent)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, exp)
+	})
+
+	mux.HandleFunc("/api/schedules", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, 200, s.ListSchedules())
+		case http.MethodPost, http.MethodPut:
+			var job ScheduleJob
+			if err := json.NewDecoder(r.Body).Decode(&job); err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			actor, source, intent := actorMeta(r)
+			saved, err := s.UpsertSchedule(job, actor, source, intent)
+			if err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			writeJSON(w, 200, saved)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+
+	mux.HandleFunc("/api/schedules/delete", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		actor, source, intent := actorMeta(r)
+		if err := s.DeleteSchedule(body.ID, actor, source, intent); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"deleted": true})
+	})
+
+	mux.HandleFunc("/api/schedules/start", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		actor, source, intent := actorMeta(r)
+		job, err := s.StartSchedule(body.ID, actor, source, intent)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, job)
+	})
+
+	mux.HandleFunc("/api/schedules/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		actor, source, intent := actorMeta(r)
+		job, err := s.StopSchedule(body.ID, actor, source, intent)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, job)
+	})
+
+	mux.HandleFunc("/api/schedules/run", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		actor, source, intent := actorMeta(r)
+		job, err := s.RunScheduleNow(r.Context(), body.ID, actor, source, intent)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, job)
+	})
+
 	mux.HandleFunc("/api/agent-guide", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte(AgentGuideText()))
