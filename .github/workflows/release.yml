@@ -1,0 +1,105 @@
+name: Release (Windows & Ubuntu in Tandem)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel (stable or beta)"
+        default: "stable"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      BASE_URL: https://ironbit.shmuky.dev/releases/bluetooth-studio
+      R2_BUCKET: ironbit-host-releases
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build embedded web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Determine version and channel
+        id: meta
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [[ "$VER" == "main" || -z "$VER" ]]; then
+            VER="0.1.0-$(git rev-parse --short HEAD)"
+          fi
+          CH="${{ github.event.inputs.channel }}"
+          if [[ -z "$CH" ]]; then
+            if [[ "$VER" == *"-"* ]]; then CH="beta"; else CH="stable"; fi
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "channel=$CH" >> "$GITHUB_OUTPUT"
+
+      - name: Build Windows & Ubuntu binaries in tandem
+        env:
+          PUBKEY: ${{ secrets.BTSTUDIO_UPDATE_PUBKEY }}
+        run: |
+          mkdir -p dist
+          VER="${{ steps.meta.outputs.version }}"
+          LDFLAGS="-s -w -X github.com/shmuky/BluetoothStudio/internal/updater.Version=${VER} -X github.com/shmuky/BluetoothStudio/internal/updater.DefaultPublicKey=${PUBKEY}"
+
+          GOOS=windows GOARCH=amd64 go build -ldflags "${LDFLAGS}" -o dist/btstudio-windows-amd64.exe ./cmd/btstudio
+          GOOS=windows GOARCH=arm64 go build -ldflags "${LDFLAGS}" -o dist/btstudio-windows-arm64.exe ./cmd/btstudio
+          GOOS=linux   GOARCH=amd64 go build -ldflags "${LDFLAGS}" -o dist/btstudio-linux-amd64       ./cmd/btstudio
+          GOOS=linux   GOARCH=arm64 go build -ldflags "${LDFLAGS}" -o dist/btstudio-linux-arm64       ./cmd/btstudio
+
+      - name: Sign unified Iron release manifest
+        env:
+          BTSTUDIO_RELEASE_PRIVKEY: ${{ secrets.BTSTUDIO_RELEASE_PRIVKEY }}
+        run: |
+          go run ./cmd/btstudio-release sign \
+            --version "${{ steps.meta.outputs.version }}" \
+            --channel "${{ steps.meta.outputs.channel }}" \
+            --base-url "${BASE_URL}" \
+            --out-dir dist \
+            windows-amd64=dist/btstudio-windows-amd64.exe \
+            windows-arm64=dist/btstudio-windows-arm64.exe \
+            linux-amd64=dist/btstudio-linux-amd64 \
+            linux-arm64=dist/btstudio-linux-arm64
+
+      - name: Upload tandem binaries & signed manifest to Iron R2 releases bucket
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          CH="${{ steps.meta.outputs.channel }}"
+          for f in dist/btstudio-*; do
+            npx wrangler r2 object put "${R2_BUCKET}/bluetooth-studio/${VER}/$(basename "$f")" --file "$f" --remote
+          done
+          npx wrangler r2 object put "${R2_BUCKET}/bluetooth-studio/install.ps1" --file installer/install.ps1 --remote
+          npx wrangler r2 object put "${R2_BUCKET}/bluetooth-studio/install.sh"  --file installer/install.sh  --remote
+          npx wrangler r2 object put "${R2_BUCKET}/bluetooth-studio/${CH}/manifest.json" --file dist/manifest.json --remote
+          if [[ -f dist/manifest.json.sig ]]; then
+            npx wrangler r2 object put "${R2_BUCKET}/bluetooth-studio/${CH}/manifest.json.sig" --file dist/manifest.json.sig --remote
+          fi
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/btstudio-*
+            dist/manifest.json*
+            installer/install.ps1
+            installer/install.sh

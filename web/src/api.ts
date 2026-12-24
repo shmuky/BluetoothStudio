@@ -1,0 +1,110 @@
+import type {
+  AdapterInfo,
+  DeviceInfo,
+  ExperimentRecord,
+  SendConfig,
+  StateSnapshot,
+  UpdateCheckResult,
+} from "./types";
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      "X-BTStudio-Actor": "user",
+      "X-BTStudio-Source": "ui",
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!res.ok) {
+    const msg =
+      typeof data === "object" && data && "error" in data
+        ? String((data as { error: unknown }).error)
+        : `HTTP ${res.status}: ${text}`;
+    throw new Error(msg);
+  }
+  return data as T;
+}
+
+export const api = {
+  status: () => req<StateSnapshot>("/api/status"),
+  updateConfig: (cfg: SendConfig) =>
+    req<SendConfig>("/api/config", { method: "PUT", body: JSON.stringify(cfg) }),
+  resetDefaults: () =>
+    req<SendConfig>("/api/config/reset", { method: "POST" }),
+  setAgentLock: (locked: boolean) =>
+    req<{ agent_locked: boolean }>("/api/agent-lock", {
+      method: "POST",
+      body: JSON.stringify({ locked }),
+    }),
+  setAdapterName: (name: string) =>
+    req<AdapterInfo>("/api/adapter/name", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  setRadioMode: (connectable: boolean, discoverable: boolean) =>
+    req<AdapterInfo>("/api/adapter/mode", {
+      method: "POST",
+      body: JSON.stringify({ connectable, discoverable }),
+    }),
+  recoverRadio: () =>
+    req<{ message: string }>("/api/adapter/recover", { method: "POST" }),
+  scanDevices: (duration_sec = 8) =>
+    req<DeviceInfo[]>("/api/devices/scan", {
+      method: "POST",
+      body: JSON.stringify({ duration_sec }),
+    }),
+  pairDevice: (opts: {
+    address: string;
+    pin: string;
+    require_mitm: boolean;
+    auto_accept: boolean;
+    trust: boolean;
+    timeout_sec?: number;
+  }) =>
+    req<{ success: boolean; message: string; method: string; presented_name: string }>(
+      "/api/devices/pair",
+      { method: "POST", body: JSON.stringify(opts) }
+    ),
+  unpairDevice: (address: string) =>
+    req<{ ok: boolean }>("/api/devices/unpair", {
+      method: "POST",
+      body: JSON.stringify({ address }),
+    }),
+  probeOPP: (mac: string) =>
+    req<{ mac: string; opp_channel: number; supports_opp: boolean }>(
+      `/api/devices/probe-opp?mac=${encodeURIComponent(mac)}`
+    ),
+  inspectLinkKey: (mac: string) =>
+    req<{ address: string; available: boolean; source: string; key_hex?: string; note?: string }>(
+      `/api/devices/link-key?mac=${encodeURIComponent(mac)}`
+    ),
+  startAutoPair: (code: string, pin: string, minutes: number) =>
+    req("/api/autopair/start", {
+      method: "POST",
+      body: JSON.stringify({ code, pin, minutes }),
+    }),
+  stopAutoPair: () => req("/api/autopair/stop", { method: "POST" }),
+  sendFile: (payload: Record<string, unknown>) =>
+    req<ExperimentRecord>("/api/transfer/send", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  abortTransfer: () => req<{ aborted: boolean }>("/api/transfer/abort", { method: "POST" }),
+  startReceiver: () => req<{ running: boolean }>("/api/receiver/start", { method: "POST" }),
+  stopReceiver: () => req<{ running: boolean }>("/api/receiver/stop", { method: "POST" }),
+  checkUpdate: () => req<UpdateCheckResult>("/api/update/check"),
+  applyUpdate: () => req<UpdateCheckResult>("/api/update/apply", { method: "POST" }),
+  agentGuide: async () => {
+    const res = await fetch("/api/agent-guide");
+    return res.text();
+  },
+};
