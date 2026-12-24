@@ -773,7 +773,6 @@ func (s *Studio) RunSweep(ctx context.Context, mac, suite, actor, source, intent
 			mutate func(*obex.SendConfig)
 		}
 		shortLen := uint32(1024)
-		hugeLen := uint32(20 * 1024 * 1024)
 		trials := []crashTrial{
 			{"Control baseline (64KB .bin)", 64 * 1024, func(c *obex.SendConfig) {
 				c.NameOverride = "ch1_control.bin"
@@ -792,23 +791,22 @@ func (s *Studio) RunSweep(ctx context.Context, mac, suite, actor, source, intent
 				c.TypeHeader = "video/mp4"
 				c.LengthOverride = &shortLen
 			}},
-			{"Huge Length lie (0xC3=20MB > flash, send 64KB .mp4)", 64 * 1024, func(c *obex.SendConfig) {
-				c.NameOverride = "ch5_hugelen_video.mp4"
-				c.TypeHeader = "video/mp4"
-				c.LengthOverride = &hugeLen
-			}},
 			{"Missing UTF-16BE NUL terminator (64KB .mp4)", 64 * 1024, func(c *obex.SendConfig) {
-				c.NameOverride = "ch6_nonul_video.mp4"
+				c.NameOverride = "ch5_nonul_video.mp4"
 				c.NameEncoding = obex.NameEncodingUTF16BENoNul
 			}},
 			{"Omit Name 0x01 header (16KB .mp4)", 16 * 1024, func(c *obex.SendConfig) {
-				c.NameOverride = "ch7_omit_name.mp4"
+				c.NameOverride = "ch6_omit_name.mp4"
 				c.NameEncoding = obex.NameEncodingOmit
 			}},
 		}
 
 		isLinkDropErr := func(errStr string) bool {
 			low := strings.ToLower(errStr)
+			// Never treat an explicit caller/user context cancellation as a phone crash
+			if strings.Contains(low, "context canceled") {
+				return false
+			}
 			for _, tok := range []string{"eof", "unreachable", "timed out", "deadline", "reset", "aborted", "broken pipe", "closed"} {
 				if strings.Contains(low, tok) {
 					return true
@@ -830,15 +828,24 @@ func (s *Studio) RunSweep(ctx context.Context, mac, suite, actor, source, intent
 			res := runTrial(i+1, tr.name, "custom_bytes", tr.bytes, c)
 			idx := len(rep.Steps) - 1
 
+			// If the user/HTTP client canceled the sweep, stop cleanly without flagging a phone crash
+			if ctx.Err() != nil {
+				rep.LimitReached = fmt.Sprintf("Sweep canceled by caller during Step #%d (%s)", i+1, tr.name)
+				break
+			}
+
 			// Wait 1.5s after trial so any delayed firmware/storage crash manifests before pinging
 			select {
 			case <-ctx.Done():
-				break
+				rep.LimitReached = fmt.Sprintf("Sweep canceled by caller after Step #%d (%s)", i+1, tr.name)
 			case <-time.After(1500 * time.Millisecond):
 			}
+			if ctx.Err() != nil {
+				break
+			}
 
-			// Zero-file OBEX CONNECT/DISCONNECT liveness ping (5s timeout)
-			pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
+			// Zero-file OBEX CONNECT/DISCONNECT liveness ping (5s timeout, independent of HTTP client disconnect)
+			pingCtx, pingCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			alive, pingMs, pingErr := s.PingOBEX(pingCtx, normMAC)
 			pingCancel()
 
@@ -866,7 +873,7 @@ func (s *Studio) RunSweep(ctx context.Context, mac, suite, actor, source, intent
 							break
 						case <-time.After(2 * time.Second):
 						}
-						pCtx, pCancel := context.WithTimeout(ctx, 4*time.Second)
+						pCtx, pCancel := context.WithTimeout(context.Background(), 4*time.Second)
 						back, _, _ := s.PingOBEX(pCtx, normMAC)
 						pCancel()
 						if back {
