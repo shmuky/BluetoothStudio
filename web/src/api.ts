@@ -65,6 +65,7 @@ export const api = {
       | "speed_tuner"
       | "size_escalate"
       | "srm_probe"
+      | "crash_hunter"
       | "chunk_matrix"
       | "filename_ladder"
       | "quirks_probe"

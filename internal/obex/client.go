@@ -389,6 +389,34 @@ func Push(
 	return report
 }
 
+// Ping executes a zero-file OBEX CONNECT -> DISCONNECT handshake to verify the phone's
+// Bluetooth OBEX stack is alive and responsive (without writing anything to phone storage).
+func Ping(conn io.ReadWriteCloser) (latencyMs float64, remoteMax int, err error) {
+	start := time.Now()
+	connectPkt := BuildConnectPacket(DefaultVersion, DefaultFlags, DefaultLocalMaxPacket)
+	if _, err := conn.Write(connectPkt); err != nil {
+		return msSince(start), 0, fmt.Errorf("write CONNECT failed: %w", err)
+	}
+	resp, err := ReadPacket(conn)
+	if err != nil {
+		return msSince(start), 0, fmt.Errorf("read CONNECT response failed: %w", err)
+	}
+	if len(resp) < 3 || resp[0] != StatusOK {
+		code := byte(0)
+		if len(resp) > 0 {
+			code = resp[0]
+		}
+		return msSince(start), 0, fmt.Errorf("OBEX CONNECT rejected: %s", StatusName(code))
+	}
+	if len(resp) >= 7 {
+		remoteMax = int(binary.BigEndian.Uint16(resp[5:7]))
+	}
+	// Best-effort clean DISCONNECT
+	_, _ = conn.Write(BuildDisconnectPacket())
+	_, _ = ReadPacket(conn)
+	return msSince(start), remoteMax, nil
+}
+
 // Receive handles a single inbound OBEX Object Push session (Phone -> PC).
 // Mirrors btserver's ReceiveObjectPush, capturing full packet telemetry and headers.
 func Receive(conn io.ReadWriteCloser, remoteMAC string, localMaxPacket int) (InboundFile, []byte, error) {

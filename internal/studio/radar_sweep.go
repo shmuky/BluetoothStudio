@@ -69,6 +69,10 @@ type SweepStepResult struct {
 	ThroughputKB     float64 `json:"throughput_kbps"`
 	DataThroughputKB float64 `json:"data_throughput_kbps,omitempty"`
 	SRMNegotiated    bool    `json:"srm_negotiated,omitempty"`
+	PostPingAlive    *bool   `json:"post_ping_alive,omitempty"`
+	PostPingMs       float64 `json:"post_ping_ms,omitempty"`
+	CrashDetected    bool    `json:"crash_detected,omitempty"`
+	RebootRecoveryS  float64 `json:"reboot_recovery_s,omitempty"`
 	NegotiatedMP     int     `json:"negotiated_max_packet"`
 	ChunkSize        int     `json:"chunk_size"`
 	DelayMs          int     `json:"delay_ms"`
@@ -94,6 +98,7 @@ type SweepReport struct {
 	AllowedChars        []string          `json:"allowed_chars,omitempty"`
 	BlockedChars        map[string]string `json:"blocked_chars,omitempty"`
 	LimitReached        string            `json:"limit_reached,omitempty"`
+	CrashCulprit        string            `json:"crash_culprit,omitempty"`
 	Steps               []SweepStepResult `json:"steps"`
 }
 
@@ -758,6 +763,144 @@ func (s *Studio) RunSweep(ctx context.Context, mac, suite, actor, source, intent
 			)
 		}
 
+	case "crash_hunter":
+		// Stop-on-crash verification battery: runs each suspect one-by-one, waits 1.5s,
+		// performs a zero-file OBEX CONNECT/DISCONNECT liveness ping, and STOPS IMMEDIATELY
+		// on the exact file/header that crashes or reboots the phone.
+		type crashTrial struct {
+			name   string
+			bytes  int
+			mutate func(*obex.SendConfig)
+		}
+		shortLen := uint32(1024)
+		hugeLen := uint32(20 * 1024 * 1024)
+		trials := []crashTrial{
+			{"Control baseline (64KB .bin)", 64 * 1024, func(c *obex.SendConfig) {
+				c.NameOverride = "ch1_control.bin"
+			}},
+			{"Normal video (256KB .mp4 + Length + video/mp4)", 256 * 1024, func(c *obex.SendConfig) {
+				c.NameOverride = "ch2_normal_video.mp4"
+				c.TypeHeader = "video/mp4"
+			}},
+			{"Video without Length 0xC3 (512KB .mp4)", 512 * 1024, func(c *obex.SendConfig) {
+				c.NameOverride = "ch3_nolength_video.mp4"
+				c.TypeHeader = "video/mp4"
+				c.IncludeLengthHeader = false
+			}},
+			{"Short Length lie (0xC3=1KB, send 256KB .mp4)", 256 * 1024, func(c *obex.SendConfig) {
+				c.NameOverride = "ch4_shortlen_video.mp4"
+				c.TypeHeader = "video/mp4"
+				c.LengthOverride = &shortLen
+			}},
+			{"Huge Length lie (0xC3=20MB > flash, send 64KB .mp4)", 64 * 1024, func(c *obex.SendConfig) {
+				c.NameOverride = "ch5_hugelen_video.mp4"
+				c.TypeHeader = "video/mp4"
+				c.LengthOverride = &hugeLen
+			}},
+			{"Missing UTF-16BE NUL terminator (64KB .mp4)", 64 * 1024, func(c *obex.SendConfig) {
+				c.NameOverride = "ch6_nonul_video.mp4"
+				c.NameEncoding = obex.NameEncodingUTF16BENoNul
+			}},
+			{"Omit Name 0x01 header (16KB .mp4)", 16 * 1024, func(c *obex.SendConfig) {
+				c.NameOverride = "ch7_omit_name.mp4"
+				c.NameEncoding = obex.NameEncodingOmit
+			}},
+		}
+
+		isLinkDropErr := func(errStr string) bool {
+			low := strings.ToLower(errStr)
+			for _, tok := range []string{"eof", "unreachable", "timed out", "deadline", "reset", "aborted", "broken pipe", "closed"} {
+				if strings.Contains(low, tok) {
+					return true
+				}
+			}
+			return false
+		}
+
+		for i, tr := range trials {
+			if ctx.Err() != nil {
+				break
+			}
+			c := base
+			c.ChunkSize = 8192
+			c.InterChunkDelayMs = 0
+			c.PreSendDelayMs = 0
+			tr.mutate(&c)
+
+			res := runTrial(i+1, tr.name, "custom_bytes", tr.bytes, c)
+			idx := len(rep.Steps) - 1
+
+			// Wait 1.5s after trial so any delayed firmware/storage crash manifests before pinging
+			select {
+			case <-ctx.Done():
+				break
+			case <-time.After(1500 * time.Millisecond):
+			}
+
+			// Zero-file OBEX CONNECT/DISCONNECT liveness ping (5s timeout)
+			pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
+			alive, pingMs, pingErr := s.PingOBEX(pingCtx, normMAC)
+			pingCancel()
+
+			rep.Steps[idx].PostPingAlive = &alive
+			rep.Steps[idx].PostPingMs = pingMs
+
+			crashed := (!res.Success && isLinkDropErr(res.Error)) || !alive || pingMs > 3000
+			if crashed {
+				rep.Steps[idx].CrashDetected = true
+				if !alive && rep.Steps[idx].Error == "" && pingErr != nil {
+					rep.Steps[idx].Error = fmt.Sprintf("post-trial ping failed: %v", pingErr)
+				}
+				rep.CrashCulprit = fmt.Sprintf("Step #%d: %s (%s)", i+1, tr.name, c.NameOverride)
+				s.LogActivity(actor, source, "crash_detected", intent, normMAC, "error",
+					fmt.Sprintf("CRASH DETECTED on %s (pingAlive=%v, pingMs=%.0fms) — stopping sweep immediately!", rep.CrashCulprit, alive, pingMs))
+				s.Publish("sweep_progress", rep)
+
+				// Poll zero-file PingOBEX every 2s (up to 45s) to measure exact reboot recovery time
+				if !alive && ctx.Err() == nil {
+					recStart := time.Now()
+					deadline := time.Now().Add(45 * time.Second)
+					for time.Now().Before(deadline) && ctx.Err() == nil {
+						select {
+						case <-ctx.Done():
+							break
+						case <-time.After(2 * time.Second):
+						}
+						pCtx, pCancel := context.WithTimeout(ctx, 4*time.Second)
+						back, _, _ := s.PingOBEX(pCtx, normMAC)
+						pCancel()
+						if back {
+							rep.Steps[idx].RebootRecoveryS = float64(int(time.Since(recStart).Seconds()*10+0.5)) / 10.0
+							break
+						}
+					}
+				}
+
+				if rep.Steps[idx].RebootRecoveryS > 0 {
+					rep.LimitReached = fmt.Sprintf(
+						"CRASH CONFIRMED on %s — stopped immediately; phone rebooted and recovered in %.1fs",
+						rep.CrashCulprit, rep.Steps[idx].RebootRecoveryS,
+					)
+				} else if !alive {
+					rep.LimitReached = fmt.Sprintf(
+						"CRASH CONFIRMED on %s — stopped immediately; phone stayed offline >45s",
+						rep.CrashCulprit,
+					)
+				} else {
+					rep.LimitReached = fmt.Sprintf(
+						"CRASH/REBOOT DETECTED on %s (link dropped / %.0fms stall, then phone came back online) — stopped immediately",
+						rep.CrashCulprit, res.DurationMs,
+					)
+				}
+				s.Publish("sweep_progress", rep)
+				break // STOP IMMEDIATELY — never fire another file after a crash!
+			}
+			s.Publish("sweep_progress", rep)
+		}
+		if rep.CrashCulprit == "" && rep.LimitReached == "" {
+			rep.LimitReached = fmt.Sprintf("No crash detected across %d/%d trials (all post-trial pings alive)", rep.PassedSteps, rep.TotalSteps)
+		}
+
 	case "chunk_matrix":
 		step := 0
 		for _, ch := range []int{1024, 4096, 8192, 16384} {
@@ -914,3 +1057,21 @@ func (s *Studio) listProfilesLocked() []PhoneProfile {
 	}
 	return out
 }
+
+// PingOBEX performs a zero-file OBEX CONNECT -> DISCONNECT handshake against mac to verify
+// the phone is alive and responsive (used by crash_hunter to detect phone crashes/reboots).
+func (s *Studio) PingOBEX(ctx context.Context, mac string) (bool, float64, error) {
+	start := time.Now()
+	conn, err := s.backend.DialOPP(ctx, mac, 0)
+	if err != nil {
+		return false, float64(time.Since(start).Milliseconds()), err
+	}
+	defer conn.Close()
+	_, _, err = obex.Ping(conn)
+	totalMs := float64(int(float64(time.Since(start).Microseconds())/10.0+0.5)) / 100.0
+	if err != nil {
+		return false, totalMs, err
+	}
+	return true, totalMs, nil
+}
+

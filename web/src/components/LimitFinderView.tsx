@@ -22,6 +22,7 @@ type SuiteID =
   | "speed_tuner"
   | "size_escalate"
   | "srm_probe"
+  | "crash_hunter"
   | "chunk_matrix"
   | "quirks_probe";
 
@@ -73,6 +74,7 @@ export const LimitFinderView: React.FC<Props> = ({
     const md = [
       `# Bluetooth Studio Limit Scorecard — ${rep.target_mac}`,
       `- Suite: \`${rep.suite}\` (${rep.passed_steps}/${rep.total_steps} passed)`,
+      rep.crash_culprit ? `- **CRASH CULPRIT**: **${rep.crash_culprit}**` : "",
       rep.limit_reached ? `- Result: **${rep.limit_reached}**` : "",
       rep.negotiated_max_packet ? `- Phone Negotiated MaxPacket: **${rep.negotiated_max_packet} B**` : "",
       rep.peak_throughput_kbps > 0 ? `- Peak Throughput: **${rep.peak_throughput_kbps} KB/s**` : "",
@@ -88,9 +90,11 @@ export const LimitFinderView: React.FC<Props> = ({
       "|---|---|---|---|---|---|---|",
       ...rep.steps.map(
         (s) =>
-          `| ${s.step} | ${s.name} | ${s.success ? "PASS" : "FAIL"} | ${s.throughput_kbps} KB/s | ${
+          `| ${s.step} | ${s.name} | ${s.crash_detected ? "CRASH" : s.success ? "PASS" : "FAIL"} | ${s.throughput_kbps} KB/s | ${
             s.data_throughput_kbps ? `${s.data_throughput_kbps} KB/s` : "—"
-          } | ${Math.round(s.duration_ms)}ms | ${s.srm_negotiated ? "SRM ON · " : ""}${s.error || "OK"} |`
+          } | ${Math.round(s.duration_ms)}ms | ${s.srm_negotiated ? "SRM ON · " : ""}${
+            s.post_ping_alive !== undefined ? `ping=${s.post_ping_alive ? `${Math.round(s.post_ping_ms || 0)}ms` : "DEAD"} · ` : ""
+          }${s.error || "OK"} |`
       ),
     ]
       .filter(Boolean)
@@ -185,8 +189,15 @@ export const LimitFinderView: React.FC<Props> = ({
           })}
         </div>
 
-        {/* Classic Matrix, SRM Probe & Quirks quick triggers */}
+        {/* Classic Matrix, SRM Probe, Crash Hunter & Quirks quick triggers */}
         <div className="flex flex-wrap gap-2">
+          <button
+            disabled={Boolean(running) || !targetMAC}
+            onClick={() => runSuite("crash_hunter")}
+            className="px-3 py-1.5 rounded-lg bg-[var(--err-soft)] hover:opacity-90 border border-[var(--err)]/40 text-xs text-[var(--err)] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+          >
+            <XCircle className="w-3.5 h-3.5" /> Crash Hunter (Stop-on-Crash + OBEX Ping)
+          </button>
           <button
             disabled={Boolean(running) || !targetMAC}
             onClick={() => runSuite("srm_probe")}
@@ -226,7 +237,9 @@ export const LimitFinderView: React.FC<Props> = ({
                 {currentSweep.best_chunk_size ? ` (${currentSweep.best_chunk_size}B / ${currentSweep.best_delay_ms ?? 0}ms)` : ""}
               </p>
               {currentSweep.limit_reached && (
-                <p className="text-xs font-semibold text-[var(--ok)] mt-1">{currentSweep.limit_reached}</p>
+                <p className={`text-xs font-semibold mt-1 ${currentSweep.crash_culprit ? "text-[var(--err)]" : "text-[var(--ok)]"}`}>
+                  {currentSweep.limit_reached}
+                </p>
               )}
             </div>
             <button
@@ -276,11 +289,15 @@ export const LimitFinderView: React.FC<Props> = ({
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
                 {(currentSweep.steps || []).map((st) => (
-                  <tr key={st.step}>
+                  <tr key={st.step} className={st.crash_detected ? "bg-[var(--err-soft)]/50" : ""}>
                     <td className="px-3 py-1.5 text-[var(--text-4)]">{st.step}</td>
                     <td className="px-3 py-1.5 text-[var(--text)]">{st.name}</td>
                     <td className="px-3 py-1.5">
-                      {st.success ? (
+                      {st.crash_detected ? (
+                        <span className="inline-flex items-center gap-1 text-[var(--err)] font-bold">
+                          <XCircle className="w-3.5 h-3.5" /> CRASH
+                        </span>
+                      ) : st.success ? (
                         <span className="inline-flex items-center gap-1 text-[var(--ok)]">
                           <CheckCircle2 className="w-3.5 h-3.5" /> PASS
                         </span>
@@ -297,6 +314,11 @@ export const LimitFinderView: React.FC<Props> = ({
                     <td className="px-3 py-1.5">{Math.round(st.duration_ms)}ms</td>
                     <td className="px-3 py-1.5 text-[var(--text-3)] font-sans">
                       {st.srm_negotiated ? "SRM ON · " : ""}
+                      {st.post_ping_alive !== undefined
+                        ? `ping ${st.post_ping_alive ? `${Math.round(st.post_ping_ms || 0)}ms` : "DEAD"}${
+                            st.reboot_recovery_s ? ` (rebooted ${st.reboot_recovery_s}s)` : ""
+                          } · `
+                        : ""}
                       {st.error || "OK"}
                     </td>
                   </tr>

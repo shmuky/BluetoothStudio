@@ -112,6 +112,10 @@ export interface SweepStepResult {
   throughput_kbps: number;
   data_throughput_kbps?: number;
   srm_negotiated?: boolean;
+  post_ping_alive?: boolean;
+  post_ping_ms?: number;
+  crash_detected?: boolean;
+  reboot_recovery_s?: number;
   negotiated_max_packet: number;
   chunk_size: number;
   delay_ms: number;
@@ -136,6 +140,7 @@ export interface SweepReport {
   allowed_chars?: string[];
   blocked_chars?: Record<string, string>;
   limit_reached?: string;
+  crash_culprit?: string;
   steps: SweepStepResult[];
 }
 
