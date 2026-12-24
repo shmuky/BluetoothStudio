@@ -65,3 +65,25 @@ func TestStudioSendAndAgentControlLock(t *testing.T) {
 		t.Fatalf("expected locked agent mutation to be blocked, got 200")
 	}
 }
+
+func TestStatusNeverSerializesNullArrays(t *testing.T) {
+	st := New(bluetooth.NewMockBackend(), t.TempDir())
+	srv := httptest.NewServer(st.NewHTTPHandler(nil))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/status")
+	if err != nil {
+		t.Fatalf("GET /api/status failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	var raw map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	for _, field := range []string{"paired_devices", "discovered_devices", "recent_activity", "experiments", "inbound_files", "knowledge_base"} {
+		if raw[field] == nil {
+			t.Fatalf("field %q serialized as null instead of []", field)
+		}
+	}
+}

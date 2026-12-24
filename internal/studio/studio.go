@@ -267,18 +267,24 @@ func (s *Studio) Snapshot(ctx context.Context) StateSnapshot {
 		Version:          updater.Version,
 		Adapter:          adapter,
 		PairedDevices:    paired,
-		Discovered:       append([]bluetooth.DeviceInfo(nil), s.discovered...),
+		Discovered:       nonNilCopy(s.discovered),
 		Config:           s.config,
 		BtServerDefaults: obex.DefaultSendConfig(),
 		AgentLocked:      s.agentLocked,
 		ActiveTransfer:   s.activeTransfer,
 		ReceiverRunning:  s.receiverRunning,
 		AutoPair:         s.autoPair,
-		RecentActivity:   append([]ActivityEntry(nil), s.activity...),
-		Experiments:      append([]ExperimentRecord(nil), s.experiments...),
-		InboundFiles:     append([]obex.InboundFile(nil), s.inbound...),
+		RecentActivity:   nonNilCopy(s.activity),
+		Experiments:      nonNilCopy(s.experiments),
+		InboundFiles:     nonNilCopy(s.inbound),
 		KnowledgeBase:    bluetooth.DumbPhoneKnowledgeBase(),
 	}
+}
+
+func nonNilCopy[T any](src []T) []T {
+	out := make([]T, len(src))
+	copy(out, src)
+	return out
 }
 
 // UpdateConfig updates the active OBEX send config and live-syncs it to the UI.

@@ -44,7 +44,16 @@ export default function App() {
 
   const loadState = async () => {
     try {
-      const snap = await api.status();
+      const raw = await api.status();
+      const snap: StateSnapshot = {
+        ...raw,
+        paired_devices: raw.paired_devices ?? [],
+        discovered_devices: raw.discovered_devices ?? [],
+        recent_activity: raw.recent_activity ?? [],
+        experiments: raw.experiments ?? [],
+        inbound_files: raw.inbound_files ?? [],
+        knowledge_base: raw.knowledge_base ?? [],
+      };
       setState(snap);
       if (!targetMAC && snap.paired_devices.length > 0) {
         setTargetMAC(snap.paired_devices[0].address);
