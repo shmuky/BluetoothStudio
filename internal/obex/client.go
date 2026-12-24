@@ -105,6 +105,7 @@ func Push(
 		fileCount = cfg.MultiFileCount
 	}
 
+	dataStart := time.Now()
 	for fIdx := 1; fIdx <= fileCount; fIdx++ {
 		iterName := fileName
 		if fileCount > 1 {
@@ -138,6 +139,9 @@ func Push(
 		if len(descBytes) > 0 {
 			firstOverhead += 3 + len(descBytes)
 		}
+		if cfg.EnableSRM {
+			firstOverhead += 2 // 1-byte quantity header: HdrSRM (0x97) + 0x01
+		}
 		firstOverhead += 3 // Body / EndOfBody header
 
 		if firstOverhead >= remoteMax {
@@ -154,6 +158,7 @@ func Push(
 
 		offset := 0
 		isFirst := true
+		srmActive := false
 		for {
 			select {
 			case <-ctx.Done():
@@ -213,6 +218,9 @@ func Push(
 				if len(descBytes) > 0 {
 					pkt = AppendHeader(pkt, HdrDescription, descBytes)
 				}
+				if cfg.EnableSRM {
+					pkt = AppendByteHeader(pkt, HdrSRM, 0x01)
+				}
 			}
 			pkt = AppendHeader(pkt, bodyHdr, content[offset:offset+chunkLen])
 			binary.BigEndian.PutUint16(pkt[1:3], uint16(len(pkt)))
@@ -224,6 +232,43 @@ func Push(
 				return report
 			}
 			wMs := msSince(tW)
+
+			// In OBEX 1.2+ Single Response Mode (SRM), once negotiated on the first PUT response,
+			// intermediate PUT packets are streamed back-to-back without reading per-packet ACKs.
+			// We only read a response on the first PUT (to negotiate SRM) and on PUT_FINAL (to get 0xA0 OK).
+			if srmActive && !isLast {
+				tpKB := 0.0
+				if wMs > 0 && chunkLen > 0 {
+					tpKB = (float64(chunkLen) / 1024.0) / (wMs / 1000.0)
+				}
+				record(PacketTrace{
+					Phase:        phase,
+					FileIndex:    fIdx,
+					OpcodeHex:    fmt.Sprintf("0x%02X", opcode),
+					WireBytes:    len(pkt),
+					BodyBytes:    chunkLen,
+					Offset:       offset,
+					TotalBytes:   len(content),
+					ResponseHex:  "SRM",
+					ResponseName: "SRM streamed (no ACK)",
+					SendMs:       wMs,
+					AckWaitMs:    0,
+					ThroughputKB: round2(tpKB),
+					Note:         "SRM active",
+				})
+				offset += chunkLen
+				isFirst = false
+				if cfg.InterChunkDelayMs > 0 {
+					select {
+					case <-ctx.Done():
+						report.Error = fmt.Sprintf("transfer canceled during inter-chunk pacing: %v", ctx.Err())
+						report.TotalDurationMs = msSince(startAll)
+						return report
+					case <-time.After(time.Duration(cfg.InterChunkDelayMs) * time.Millisecond):
+					}
+				}
+				continue
+			}
 
 			tR := time.Now()
 			ack, err := ReadPacket(conn)
@@ -245,8 +290,22 @@ func Push(
 			}
 
 			note := ""
+			if isFirst && cfg.EnableSRM && ack[0] == StatusContinue && len(ack) > 3 {
+				if ackHdrs, pErr := ParseHeaders(ack, 3); pErr == nil && ackHdrs.SRMEnabled && !ackHdrs.SRMWait {
+					srmActive = true
+					report.SRMNegotiated = true
+					note = "SRM negotiated (0x97=0x01 echoed by phone)"
+				} else {
+					note = "SRM requested but not echoed by phone (falling back to stop-and-wait)"
+				}
+			} else if isFirst && cfg.EnableSRM && ack[0] == StatusContinue {
+				note = "SRM requested but phone sent 3-byte ACK without 0x97 (stop-and-wait)"
+			}
 			if isFirst && rMs > 1000 {
-				note = "phone paused before ACK (likely user Accept prompt)"
+				if note != "" {
+					note += "; "
+				}
+				note += "phone paused before ACK (likely user Accept prompt)"
 			}
 
 			record(PacketTrace{
@@ -289,6 +348,7 @@ func Push(
 			}
 		}
 	}
+	dataDurMs := msSince(dataStart)
 
 	// 3. Best-effort OBEX DISCONNECT
 	if cfg.SendDisconnect {
@@ -322,6 +382,9 @@ func Push(
 	report.PacketCount = len(report.Packets)
 	if report.TotalDurationMs > 0 && len(content) > 0 {
 		report.AvgThroughputKB = round2((float64(len(content)*fileCount) / 1024.0) / (report.TotalDurationMs / 1000.0))
+	}
+	if dataDurMs > 0 && len(content) > 0 {
+		report.DataThroughputKB = round2((float64(len(content)*fileCount) / 1024.0) / (dataDurMs / 1000.0))
 	}
 	return report
 }

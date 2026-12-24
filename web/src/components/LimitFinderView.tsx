@@ -21,6 +21,7 @@ type SuiteID =
   | "charset_probe"
   | "speed_tuner"
   | "size_escalate"
+  | "srm_probe"
   | "chunk_matrix"
   | "quirks_probe";
 
@@ -83,11 +84,13 @@ export const LimitFinderView: React.FC<Props> = ({
         ? `- Blocked Chars: ${Object.keys(rep.blocked_chars).join(", ")}`
         : "",
       "",
-      "| # | Trial | Result | Speed | Duration | Note |",
-      "|---|---|---|---|---|---|",
+      "| # | Trial | Result | Speed | Data Speed | Duration | Note |",
+      "|---|---|---|---|---|---|---|",
       ...rep.steps.map(
         (s) =>
-          `| ${s.step} | ${s.name} | ${s.success ? "PASS" : "FAIL"} | ${s.throughput_kbps} KB/s | ${Math.round(s.duration_ms)}ms | ${s.error || "OK"} |`
+          `| ${s.step} | ${s.name} | ${s.success ? "PASS" : "FAIL"} | ${s.throughput_kbps} KB/s | ${
+            s.data_throughput_kbps ? `${s.data_throughput_kbps} KB/s` : "—"
+          } | ${Math.round(s.duration_ms)}ms | ${s.srm_negotiated ? "SRM ON · " : ""}${s.error || "OK"} |`
       ),
     ]
       .filter(Boolean)
@@ -182,8 +185,15 @@ export const LimitFinderView: React.FC<Props> = ({
           })}
         </div>
 
-        {/* Classic Matrix & Quirks quick triggers */}
+        {/* Classic Matrix, SRM Probe & Quirks quick triggers */}
         <div className="flex flex-wrap gap-2">
+          <button
+            disabled={Boolean(running) || !targetMAC}
+            onClick={() => runSuite("srm_probe")}
+            className="px-3 py-1.5 rounded-lg bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent)]/40 text-xs text-[var(--accent)] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+          >
+            <Zap className="w-3.5 h-3.5" /> OBEX SRM Speed Probe (256KB · 0x97=0x01)
+          </button>
           <button
             disabled={Boolean(running) || !targetMAC}
             onClick={() => runSuite("chunk_matrix")}
@@ -259,6 +269,7 @@ export const LimitFinderView: React.FC<Props> = ({
                   <th className="px-3 py-2">Trial</th>
                   <th className="px-3 py-2">Result</th>
                   <th className="px-3 py-2">Speed</th>
+                  <th className="px-3 py-2">Data Speed</th>
                   <th className="px-3 py-2">Duration</th>
                   <th className="px-3 py-2">Detail</th>
                 </tr>
@@ -280,8 +291,14 @@ export const LimitFinderView: React.FC<Props> = ({
                       )}
                     </td>
                     <td className="px-3 py-1.5">{st.throughput_kbps > 0 ? `${st.throughput_kbps} KB/s` : "—"}</td>
+                    <td className="px-3 py-1.5 text-[var(--accent)]">
+                      {st.data_throughput_kbps && st.data_throughput_kbps > 0 ? `${st.data_throughput_kbps} KB/s` : "—"}
+                    </td>
                     <td className="px-3 py-1.5">{Math.round(st.duration_ms)}ms</td>
-                    <td className="px-3 py-1.5 text-[var(--text-3)] font-sans">{st.error || "OK"}</td>
+                    <td className="px-3 py-1.5 text-[var(--text-3)] font-sans">
+                      {st.srm_negotiated ? "SRM ON · " : ""}
+                      {st.error || "OK"}
+                    </td>
                   </tr>
                 ))}
               </tbody>

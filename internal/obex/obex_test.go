@@ -96,3 +96,94 @@ func TestPushReceiveLoopbackChunked(t *testing.T) {
 		t.Fatalf("received payload mismatch: got %d bytes, want %d", len(res.data), len(payload))
 	}
 }
+
+func TestPushSRMNegotiationAndStreaming(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	payload := bytes.Repeat([]byte("SRM-FAST-STREAM-"), 1024) // 16,384 bytes
+	cfg := DefaultSendConfig()
+	cfg.ObexVersion = 0x12
+	cfg.EnableSRM = true
+	cfg.ChunkSize = 4096
+	cfg.InterChunkDelayMs = 0
+	cfg.PreSendDelayMs = 0
+
+	var received []byte
+	serverErr := make(chan error, 1)
+	go func() {
+		// 1. CONNECT
+		pkt, err := ReadPacket(c2)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		if pkt[0] != OpConnect {
+			serverErr <- context.Canceled
+			return
+		}
+		_, _ = c2.Write(BuildConnectResponse(StatusOK, 0x12, 0x00, 4096))
+
+		// 2. First PUT (must contain SRM 0x97=0x01)
+		pkt, err = ReadPacket(c2)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		hdrs, err := ParseHeaders(pkt, 3)
+		if err != nil || !hdrs.SRMEnabled {
+			serverErr <- context.DeadlineExceeded
+			return
+		}
+		received = append(received, hdrs.Body...)
+		// Echo 0x90 Continue with SRM (0x97=0x01): 5 bytes total
+		srmAck := []byte{StatusContinue, 0x00, 0x05, HdrSRM, 0x01}
+		_, _ = c2.Write(srmAck)
+
+		// 3. Subsequent PUT packets streamed without intermediate ACKs until PUT_FINAL
+		for {
+			pkt, err = ReadPacket(c2)
+			if err != nil {
+				serverErr <- err
+				return
+			}
+			h, err := ParseHeaders(pkt, 3)
+			if err != nil {
+				serverErr <- err
+				return
+			}
+			received = append(received, h.Body...)
+			received = append(received, h.EndOfBody...)
+			if pkt[0] == OpPutFinal || h.HasEndOfBody {
+				_, _ = c2.Write(BuildSimpleResponse(StatusOK))
+				break
+			}
+		}
+
+		// 4. DISCONNECT
+		pkt, err = ReadPacket(c2)
+		if err == nil && pkt[0] == OpDisconnect {
+			_, _ = c2.Write(BuildSimpleResponse(StatusOK))
+		}
+		serverErr <- nil
+	}()
+
+	rep := Push(context.Background(), c1, "AA:BB:CC:11:22:33", "srm_test.bin", payload, cfg, nil)
+	if err := <-serverErr; err != nil {
+		t.Fatalf("SRM mock server failed: %v", err)
+	}
+	if !rep.Success {
+		t.Fatalf("Push with SRM failed: %s", rep.Error)
+	}
+	if !rep.SRMNegotiated {
+		t.Fatalf("expected SRMNegotiated=true, got false")
+	}
+	if rep.DataThroughputKB <= 0 {
+		t.Fatalf("expected DataThroughputKB > 0, got %v", rep.DataThroughputKB)
+	}
+	if !bytes.Equal(received, payload) {
+		t.Fatalf("SRM payload mismatch: got %d bytes, want %d", len(received), len(payload))
+	}
+}
+

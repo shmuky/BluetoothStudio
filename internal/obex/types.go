@@ -15,13 +15,15 @@ const (
 	OpAbort      byte = 0xFF
 )
 
-// OBEX 1.0 header IDs.
+// OBEX 1.0 / 1.2+ header IDs.
 const (
 	HdrName        byte = 0x01 // Null-terminated UTF-16BE string
 	HdrDescription byte = 0x05 // Null-terminated UTF-16BE string
 	HdrType        byte = 0x42 // Byte sequence (usually NUL-terminated ASCII MIME type)
 	HdrBody        byte = 0x48 // Byte sequence
 	HdrEndOfBody   byte = 0x49 // Byte sequence
+	HdrSRM         byte = 0x97 // 1-byte quantity: 0x01 = Enable Single Response Mode (OBEX 1.2+)
+	HdrSRMParam    byte = 0x98 // 1-byte quantity: 0x01 = Wait
 	HdrLength      byte = 0xC3 // 4-byte unsigned integer (big-endian)
 )
 
@@ -114,6 +116,7 @@ type SendConfig struct {
 	TypeNullTerminated   bool         `json:"type_null_terminated"`
 	DescriptionHeader    string       `json:"description_header,omitempty"`
 	SendDisconnect       bool         `json:"send_disconnect"`
+	EnableSRM            bool         `json:"enable_srm"`             // Request OBEX 1.2+ Single Response Mode (0x97=0x01)
 	MultiFileCount       int          `json:"multi_file_count,omitempty"`
 	RFCOMMChannel        int          `json:"rfcomm_channel,omitempty"` // 0 = auto SDP lookup for UUID 0x1105
 }
@@ -289,6 +292,8 @@ type TransferReport struct {
 	PacketCount        int           `json:"packet_count"`
 	TotalDurationMs    float64       `json:"total_duration_ms"`
 	AvgThroughputKB    float64       `json:"avg_throughput_kbps"`
+	DataThroughputKB   float64       `json:"data_throughput_kbps"`
+	SRMNegotiated      bool          `json:"srm_negotiated"`
 	FirstAckWaitMs     float64       `json:"first_ack_wait_ms"`
 	EstimatedTimeoutS  int           `json:"estimated_timeout_s"`
 	Config             SendConfig    `json:"config"`

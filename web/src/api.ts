@@ -64,6 +64,7 @@ export const api = {
       | "charset_probe"
       | "speed_tuner"
       | "size_escalate"
+      | "srm_probe"
       | "chunk_matrix"
       | "filename_ladder"
       | "quirks_probe"

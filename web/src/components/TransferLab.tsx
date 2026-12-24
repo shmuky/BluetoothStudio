@@ -275,6 +275,7 @@ export const TransferLab: React.FC<Props> = ({
               `enc=${config.name_encoding}`,
               `len=${config.include_length_header ? "0xC3" : "OFF"}`,
               config.type_header ? `mime=${config.type_header}` : null,
+              config.enable_srm ? `srm=0x97` : null,
               `disc=${config.send_disconnect ? "ON" : "OFF"}`,
             ]
               .filter(Boolean)
@@ -386,6 +387,15 @@ export const TransferLab: React.FC<Props> = ({
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
+                  checked={Boolean(config.enable_srm)}
+                  onChange={(e) => patch({ enable_srm: e.target.checked })}
+                  className="accent-[var(--accent)]"
+                />
+                OBEX SRM (0x97=0x01)
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
                   checked={config.send_disconnect}
                   onChange={(e) => patch({ send_disconnect: e.target.checked })}
                   className="accent-[var(--accent)]"
@@ -433,9 +443,13 @@ export const TransferLab: React.FC<Props> = ({
                     <XCircle className="w-3.5 h-3.5" />
                   )}
                   {lastExperiment.report.success
-                    ? `${lastExperiment.report.avg_throughput_kbps} KB/s · ${Math.round(
-                        lastExperiment.report.total_duration_ms
-                      )}ms · Phone MaxPkt ${lastExperiment.report.negotiated_max_packet}B`
+                    ? `${lastExperiment.report.avg_throughput_kbps} KB/s${
+                        lastExperiment.report.data_throughput_kbps
+                          ? ` (data ${lastExperiment.report.data_throughput_kbps} KB/s)`
+                          : ""
+                      } · ${Math.round(lastExperiment.report.total_duration_ms)}ms · MaxPkt ${
+                        lastExperiment.report.negotiated_max_packet
+                      }B${lastExperiment.report.srm_negotiated ? " · SRM ON" : ""}`
                     : lastExperiment.report.error}
                 </span>
               )}

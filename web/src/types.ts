@@ -66,6 +66,7 @@ export interface SendConfig {
   type_null_terminated: boolean;
   description_header?: string;
   send_disconnect: boolean;
+  enable_srm?: boolean;
   multi_file_count?: number;
   rfcomm_channel?: number;
 }
@@ -109,6 +110,8 @@ export interface SweepStepResult {
   error?: string;
   duration_ms: number;
   throughput_kbps: number;
+  data_throughput_kbps?: number;
+  srm_negotiated?: boolean;
   negotiated_max_packet: number;
   chunk_size: number;
   delay_ms: number;
@@ -170,10 +173,12 @@ export interface TransferReport {
   payload_bytes: number;
   negotiated_max_packet: number;
   remote_obex_version?: string;
+  srm_negotiated?: boolean;
   effective_chunk_size: number;
   packet_count: number;
   total_duration_ms: number;
   avg_throughput_kbps: number;
+  data_throughput_kbps?: number;
   first_ack_wait_ms: number;
   estimated_timeout_s: number;
   config: SendConfig;

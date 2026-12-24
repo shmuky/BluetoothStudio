@@ -61,17 +61,19 @@ type PhoneProfile struct {
 
 // SweepStepResult is one trial inside a Limit-Finder Sweep.
 type SweepStepResult struct {
-	Step         int     `json:"step"`
-	Name         string  `json:"name"`
-	Success      bool    `json:"success"`
-	Error        string  `json:"error,omitempty"`
-	DurationMs   float64 `json:"duration_ms"`
-	ThroughputKB float64 `json:"throughput_kbps"`
-	NegotiatedMP int     `json:"negotiated_max_packet"`
-	ChunkSize    int     `json:"chunk_size"`
-	DelayMs      int     `json:"delay_ms"`
-	FileNameSent string  `json:"file_name_sent"`
-	PayloadBytes int     `json:"payload_bytes"`
+	Step             int     `json:"step"`
+	Name             string  `json:"name"`
+	Success          bool    `json:"success"`
+	Error            string  `json:"error,omitempty"`
+	DurationMs       float64 `json:"duration_ms"`
+	ThroughputKB     float64 `json:"throughput_kbps"`
+	DataThroughputKB float64 `json:"data_throughput_kbps,omitempty"`
+	SRMNegotiated    bool    `json:"srm_negotiated,omitempty"`
+	NegotiatedMP     int     `json:"negotiated_max_packet"`
+	ChunkSize        int     `json:"chunk_size"`
+	DelayMs          int     `json:"delay_ms"`
+	FileNameSent     string  `json:"file_name_sent"`
+	PayloadBytes     int     `json:"payload_bytes"`
 }
 
 // SweepReport summarizes a full automated limit-finder sweep.
@@ -443,6 +445,8 @@ func (s *Studio) RunSweep(ctx context.Context, mac, suite, actor, source, intent
 			st.Error = exp.Report.Error
 			st.DurationMs = exp.Report.TotalDurationMs
 			st.ThroughputKB = exp.Report.AvgThroughputKB
+			st.DataThroughputKB = exp.Report.DataThroughputKB
+			st.SRMNegotiated = exp.Report.SRMNegotiated
 			st.NegotiatedMP = exp.Report.NegotiatedMaxPkt
 			st.PayloadBytes = exp.Report.PayloadBytes
 			if st.NegotiatedMP > 0 {
@@ -696,6 +700,61 @@ func (s *Studio) RunSweep(ctx context.Context, mac, suite, actor, source, intent
 			rep.LimitReached = fmt.Sprintf(
 				"Peak sustained speed: %.2f KB/s at %dB / 0ms (remoteMaxPacket=%dB, passed through %dKB)",
 				bestSustained, chunkToUse, rep.NegotiatedMaxPacket, lastSafeBytes/1024,
+			)
+		}
+
+	case "srm_probe":
+		// Fixed-size (256KB) apples-to-apples speed comparison: OBEX 1.0 Stop-and-Wait vs OBEX 1.2+/1.5 SRM (0x97=0x01)
+		const probeSize = 256 * 1024
+		type srmTrial struct {
+			name    string
+			ver     byte
+			maxPkt  int
+			srm     bool
+			outName string
+		}
+		trials := []srmTrial{
+			{"256KB OBEX 1.0 Stop-and-Wait (baseline)", 0x10, 8192, false, "srm_base_10.bin"},
+			{"256KB OBEX 1.0 + SRM (0x97=0x01)", 0x10, 8192, true, "srm_10.bin"},
+			{"256KB OBEX 1.2 + SRM + 65K MaxPkt", 0x12, 65000, true, "srm_12_65k.bin"},
+			{"256KB OBEX 1.5 + SRM + 65K MaxPkt", 0x15, 65000, true, "srm_15_65k.bin"},
+		}
+		var baseDataKB, bestSRMDataKB float64
+		anySRM := false
+		for i, tr := range trials {
+			if ctx.Err() != nil {
+				break
+			}
+			c := base
+			c.ObexVersion = tr.ver
+			c.LocalMaxPacket = tr.maxPkt
+			c.ChunkSize = tr.maxPkt
+			c.InterChunkDelayMs = 0
+			c.EnableSRM = tr.srm
+			c.NameOverride = tr.outName
+			res := runTrial(i+1, tr.name, "custom_bytes", probeSize, c)
+			if res.Success {
+				if !tr.srm {
+					baseDataKB = res.DataThroughputKB
+				} else {
+					if res.SRMNegotiated {
+						anySRM = true
+					}
+					if res.DataThroughputKB > bestSRMDataKB {
+						bestSRMDataKB = res.DataThroughputKB
+					}
+				}
+			}
+		}
+		if anySRM {
+			rep.LimitReached = fmt.Sprintf(
+				"SRM SUPPORTED! Pure-data speed: baseline %.2f KB/s -> SRM %.2f KB/s (remoteMaxPacket=%dB)",
+				baseDataKB, bestSRMDataKB, rep.NegotiatedMaxPacket,
+			)
+		} else {
+			rep.LimitReached = fmt.Sprintf(
+				"Phone ignored SRM (0x97=0x01) — stop-and-wait ceiling %.2f KB/s pure-data (remoteMaxPacket=%dB)",
+				baseDataKB, rep.NegotiatedMaxPacket,
 			)
 		}
 

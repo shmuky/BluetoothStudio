@@ -97,6 +97,11 @@ func AppendHeader(dst []byte, id byte, payload []byte) []byte {
 	return dst
 }
 
+// AppendByteHeader appends an OBEX 1-byte quantity header (0x80 encoding: 1B ID + 1B value).
+func AppendByteHeader(dst []byte, id byte, val byte) []byte {
+	return append(dst, id, val)
+}
+
 // AppendUint32Header appends an OBEX 4-byte integer header (0xC0 encoding: 1B ID + 4B big-endian uint32).
 func AppendUint32Header(dst []byte, id byte, val uint32) []byte {
 	var buf [5]byte
@@ -125,7 +130,7 @@ func ReadPacket(r io.Reader) ([]byte, error) {
 	return pkt, nil
 }
 
-// ParsedHeaders holds headers extracted from an inbound OBEX PUT packet.
+// ParsedHeaders holds headers extracted from an OBEX packet.
 type ParsedHeaders struct {
 	Name          string
 	HasName       bool
@@ -135,10 +140,12 @@ type ParsedHeaders struct {
 	Body          []byte
 	EndOfBody     []byte
 	HasEndOfBody  bool
+	SRMEnabled    bool
+	SRMWait       bool
 	AllHeaderInfo map[string]string
 }
 
-// ParseHeaders parses OBEX headers starting at offset (3 for PUT, 7 for CONNECT).
+// ParseHeaders parses OBEX headers starting at offset (3 for PUT/response, 7 for CONNECT).
 // Unknown headers are cleanly skipped using the OBEX top-2-bit encoding mask.
 func ParseHeaders(pkt []byte, startOffset int) (ParsedHeaders, error) {
 	res := ParsedHeaders{AllHeaderInfo: map[string]string{}}
@@ -180,7 +187,21 @@ func ParseHeaders(pkt []byte, startOffset int) (ParsedHeaders, error) {
 			if i+2 > len(pkt) {
 				return res, fmt.Errorf("truncated 1-byte OBEX header 0x%02X", id)
 			}
-			res.AllHeaderInfo[fmt.Sprintf("0x%02X", id)] = fmt.Sprintf("0x%02X", pkt[i+1])
+			v := pkt[i+1]
+			switch id {
+			case HdrSRM:
+				if v == 0x01 {
+					res.SRMEnabled = true
+				}
+				res.AllHeaderInfo["SRM (0x97)"] = fmt.Sprintf("0x%02X", v)
+			case HdrSRMParam:
+				if v == 0x01 {
+					res.SRMWait = true
+				}
+				res.AllHeaderInfo["SRMParam (0x98)"] = fmt.Sprintf("0x%02X", v)
+			default:
+				res.AllHeaderInfo[fmt.Sprintf("0x%02X", id)] = fmt.Sprintf("0x%02X", v)
+			}
 			i += 2
 		case 0xC0: // 4-byte quantity
 			if i+5 > len(pkt) {
